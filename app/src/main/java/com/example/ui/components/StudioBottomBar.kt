@@ -1,32 +1,25 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.*
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -35,7 +28,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.theme.*
 import com.example.viewmodel.StudioTab
-import kotlinx.coroutines.flow.first
 
 private fun tabIconAndLabel(tab: StudioTab): Pair<ImageVector, String> {
   return when (tab) {
@@ -50,28 +42,31 @@ private fun tabIconAndLabel(tab: StudioTab): Pair<ImageVector, String> {
   }
 }
 
+private val PRIMARY_COMPACT_TABS = listOf(
+  StudioTab.ANALYZE,
+  StudioTab.BUILD,
+  StudioTab.SIMPLE,
+  StudioTab.LANES
+)
+
+private val OVERFLOW_WORKSPACE_TABS = listOf(
+  StudioTab.STYLES to "316+ curated & Bank Suno v6 style prompts + Recent 20",
+  StudioTab.LIBRARY to "Categorized presets, Quick Templates & searchable prompt bank",
+  StudioTab.TAKES to "Saved beat takes, PASS/MISS tracking & next-change notes",
+  StudioTab.ADVISOR to "5-point Suno v6 compliance audit & Google Search grounding"
+)
+
+/**
+ * Compact 5-item phone Bottom Bar (< 600.dp): Analyze, Build, Simple, Lanes, and More.
+ * Never clips or truncates on 360dp screens and respects gesture/button NavigationBar insets.
+ */
 @Composable
 fun StudioBottomBar(
   currentTab: StudioTab,
-  onTabSelected: (StudioTab) -> Unit
+  onTabSelected: (StudioTab) -> Unit,
+  onOpenMoreSheet: () -> Unit = {}
 ) {
-  val listState = rememberLazyListState()
-  val tabs = StudioTab.entries
-
-  LaunchedEffect(currentTab) {
-    val idx = tabs.indexOf(currentTab)
-    if (idx >= 0) {
-      snapshotFlow { listState.layoutInfo.visibleItemsInfo.isNotEmpty() }.first { it }
-      val layoutInfo = listState.layoutInfo
-      val visibleItem = layoutInfo.visibleItemsInfo.firstOrNull { it.index == idx }
-      val isFullyVisible = visibleItem != null &&
-        visibleItem.offset >= layoutInfo.viewportStartOffset &&
-        (visibleItem.offset + visibleItem.size) <= layoutInfo.viewportEndOffset
-      if (!isFullyVisible) {
-        listState.animateScrollToItem(idx)
-      }
-    }
-  }
+  val isOverflowTabActive = OVERFLOW_WORKSPACE_TABS.any { it.first == currentTab }
 
   Surface(
     color = StudioSurface,
@@ -82,56 +77,266 @@ fun StudioBottomBar(
       .testTag("studio_bottom_bar"),
     shadowElevation = 8.dp
   ) {
-    LazyRow(
-      state = listState,
-      modifier = Modifier.fillMaxWidth(),
-      contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-      horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 4.dp, vertical = 4.dp),
+      horizontalArrangement = Arrangement.SpaceEvenly,
       verticalAlignment = Alignment.CenterVertically
     ) {
-      items(tabs, key = { it.name }) { tab ->
-        val selected = tab == currentTab
+      PRIMARY_COMPACT_TABS.forEach { tab ->
+        val isSelected = tab == currentTab
         val (icon, label) = tabIconAndLabel(tab)
+        BottomNavCell(
+          icon = icon,
+          label = label,
+          isSelected = isSelected,
+          contentDesc = "$label tab",
+          testTagName = "tab_${tab.name.lowercase()}",
+          onClick = { onTabSelected(tab) },
+          modifier = Modifier.weight(1f)
+        )
+      }
 
-        Column(
-          horizontalAlignment = Alignment.CenterHorizontally,
-          modifier = Modifier
-            .defaultMinSize(minWidth = 54.dp, minHeight = 48.dp)
-            .minimumInteractiveComponentSize()
-            .clip(RoundedCornerShape(8.dp))
-            .semantics { this.selected = selected }
-            .clickable { onTabSelected(tab) }
-            .padding(horizontal = 6.dp, vertical = 4.dp)
-            .testTag("tab_${tab.name.lowercase()}")
+      BottomNavCell(
+        icon = Icons.Default.Apps,
+        label = "More",
+        isSelected = isOverflowTabActive,
+        contentDesc = "More workspaces and tools menu",
+        testTagName = "tab_more",
+        onClick = onOpenMoreSheet,
+        modifier = Modifier.weight(1f)
+      )
+    }
+  }
+}
+
+@Composable
+private fun BottomNavCell(
+  icon: ImageVector,
+  label: String,
+  isSelected: Boolean,
+  contentDesc: String,
+  testTagName: String,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier
+) {
+  Column(
+    horizontalAlignment = Alignment.CenterHorizontally,
+    verticalArrangement = Arrangement.Center,
+    modifier = modifier
+      .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+      .clip(RoundedCornerShape(8.dp))
+      .semantics {
+        selected = isSelected
+        contentDescription = contentDesc
+      }
+      .clickable { onClick() }
+      .padding(horizontal = 4.dp, vertical = 4.dp)
+      .testTag(testTagName)
+  ) {
+    Box(
+      modifier = Modifier
+        .size(28.dp)
+        .clip(RoundedCornerShape(6.dp))
+        .background(if (isSelected) AmberContainer else Color.Transparent),
+      contentAlignment = Alignment.Center
+    ) {
+      Icon(
+        imageVector = icon,
+        contentDescription = null,
+        tint = if (isSelected) AmberGold else TextSecondary,
+        modifier = Modifier.size(19.dp)
+      )
+    }
+    Spacer(modifier = Modifier.height(2.dp))
+    Text(
+      text = label,
+      style = MaterialTheme.typography.labelSmall.copy(
+        fontSize = 10.sp,
+        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+      ),
+      color = if (isSelected) AmberGold else TextSecondary,
+      maxLines = 1,
+      softWrap = false,
+      overflow = TextOverflow.Clip
+    )
+  }
+}
+
+/**
+ * Adaptive Overflow Sheet opened by the 5th Bottom Bar button ("More") on compact phones,
+ * giving full-width 48dp+ access to Styles, Library, Takes, Advisor, Studio Tools, Full Backup, and Preferences.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun WorkspacesOverflowSheet(
+  currentTab: StudioTab,
+  onSelectTab: (StudioTab) -> Unit,
+  onOpenTools: () -> Unit,
+  onOpenFullBackup: () -> Unit,
+  onOpenPreferences: () -> Unit,
+  onDismiss: () -> Unit
+) {
+  ModalBottomSheet(
+    onDismissRequest = onDismiss,
+    containerColor = StudioSurface,
+    contentColor = TextPrimary,
+    modifier = Modifier.testTag("workspaces_overflow_sheet")
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .navigationBarsPadding()
+        .verticalScroll(rememberScrollState())
+        .padding(horizontal = 16.dp, vertical = 8.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        Text(
+          text = "STUDIO WORKSPACES & UTILITIES",
+          style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Black),
+          color = AmberGold
+        )
+        IconButton(
+          onClick = onDismiss,
+          modifier = Modifier.minimumInteractiveComponentSize()
         ) {
-          Box(
-            modifier = Modifier
-              .size(28.dp)
-              .clip(RoundedCornerShape(6.dp))
-              .background(if (selected) AmberContainer else Color.Transparent),
-            contentAlignment = Alignment.Center
-          ) {
-            Icon(
-              imageVector = icon,
-              contentDescription = label,
-              tint = if (selected) AmberGold else TextSecondary,
-              modifier = Modifier.size(20.dp)
-            )
-          }
-          Spacer(modifier = Modifier.height(2.dp))
-          Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall.copy(
-              fontSize = 10.sp,
-              fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
-            ),
-            color = if (selected) AmberGold else TextMuted,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis
-          )
+          Icon(Icons.Default.Close, contentDescription = "Close overflow menu", tint = TextSecondary)
         }
       }
+
+      OVERFLOW_WORKSPACE_TABS.forEach { (tab, subtitle) ->
+        val (icon, label) = tabIconAndLabel(tab)
+        val isSelected = currentTab == tab
+        Surface(
+          color = if (isSelected) AmberContainer else StudioCard,
+          shape = RoundedCornerShape(10.dp),
+          border = BorderStroke(
+            width = if (isSelected) 1.dp else 0.5.dp,
+            color = if (isSelected) AmberGold else StudioBorder
+          ),
+          modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 52.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable {
+              onSelectTab(tab)
+              onDismiss()
+            }
+            .testTag("tab_${tab.name.lowercase()}")
+        ) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+          ) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              modifier = Modifier.weight(1f)
+            ) {
+              Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (isSelected) AmberGold else StudioCyan,
+                modifier = Modifier.size(20.dp)
+              )
+              Spacer(modifier = Modifier.width(10.dp))
+              Column {
+                Text(
+                  text = label,
+                  style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                  color = if (isSelected) AmberGold else TextPrimary
+                )
+                Text(
+                  text = subtitle,
+                  style = MaterialTheme.typography.labelSmall,
+                  color = TextSecondary
+                )
+              }
+            }
+            if (isSelected) {
+              Text(
+                text = "ACTIVE",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = AmberGold
+              )
+            }
+          }
+        }
+      }
+
+      HorizontalDivider(color = StudioBorder)
+
+      Text(
+        text = "QUICK STUDIO LAUNCHERS",
+        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+        color = StudioCyan
+      )
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+      ) {
+        OutlinedButton(
+          onClick = {
+            onDismiss()
+            onOpenTools()
+          },
+          shape = RoundedCornerShape(10.dp),
+          border = BorderStroke(1.dp, StudioCyan.copy(alpha = 0.6f)),
+          modifier = Modifier
+            .weight(1f)
+            .defaultMinSize(minHeight = 48.dp)
+            .testTag("overflow_action_tools")
+        ) {
+          Icon(Icons.Default.Handyman, contentDescription = null, tint = StudioCyan, modifier = Modifier.size(16.dp))
+          Spacer(modifier = Modifier.width(6.dp))
+          Text("Tools", color = StudioCyan)
+        }
+
+        OutlinedButton(
+          onClick = {
+            onDismiss()
+            onOpenFullBackup()
+          },
+          shape = RoundedCornerShape(10.dp),
+          border = BorderStroke(1.dp, AmberGold.copy(alpha = 0.6f)),
+          modifier = Modifier
+            .weight(1f)
+            .defaultMinSize(minHeight = 48.dp)
+            .testTag("overflow_action_full_backup")
+        ) {
+          Icon(Icons.Default.Backup, contentDescription = null, tint = AmberGold, modifier = Modifier.size(16.dp))
+          Spacer(modifier = Modifier.width(6.dp))
+          Text("Backup v2", color = AmberGold)
+        }
+      }
+
+      OutlinedButton(
+        onClick = {
+          onDismiss()
+          onOpenPreferences()
+        },
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, StudioBorder),
+        modifier = Modifier
+          .fillMaxWidth()
+          .defaultMinSize(minHeight = 48.dp)
+          .testTag("overflow_action_preferences")
+      ) {
+        Icon(Icons.Default.Settings, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(16.dp))
+        Spacer(modifier = Modifier.width(6.dp))
+        Text("Studio Preferences & DSP Drawer", color = TextPrimary)
+      }
+
+      Spacer(modifier = Modifier.height(10.dp))
     }
   }
 }
@@ -197,4 +402,3 @@ fun StudioNavigationRail(
     }
   }
 }
-

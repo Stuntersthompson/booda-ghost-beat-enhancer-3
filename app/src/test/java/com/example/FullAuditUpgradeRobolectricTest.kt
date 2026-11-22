@@ -19,6 +19,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import com.example.audio.AudioAnalysisResult
@@ -223,7 +224,7 @@ class FullAuditUpgradeRobolectricTest {
     }
     composeTestRule.waitForIdle()
 
-    composeTestRule.onNodeWithText("UNREAD", ignoreCase = false).assertIsDisplayed()
+    composeTestRule.onAllNodesWithText("UNREAD", ignoreCase = false).onFirst().assertIsDisplayed()
     composeTestRule.onNodeWithTag("meter_bpm_confidence").assertIsDisplayed()
   }
 
@@ -473,5 +474,169 @@ class FullAuditUpgradeRobolectricTest {
     composeTestRule.onNodeWithTag("build_groove_monitor").assertIsDisplayed()
     composeTestRule.onNodeWithTag("build_monitor_loop").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
     composeTestRule.onAllNodesWithText("PARAM EST. · NO AUDIO").onFirst().assertIsDisplayed()
+  }
+
+  @Test
+  fun unified_structures_and_style_bank_keep_originals_intact_and_cover_all_41_lanes() {
+    val bankRepo = PromptBankRepository(context)
+    val unifiedStructures = bankRepo.getAllUnifiedStructures()
+    val unifiedStyles = bankRepo.getAllUnifiedStylePrompts()
+
+    assertEquals("46 classic + 16 expanded structures = 62", 62, unifiedStructures.size)
+    assertEquals("46 immutable lyrics_box_templates must remain untouched", 46, bankRepo.lyricsBoxTemplates.size)
+    assertEquals("316 classic + 82 expanded 41-lane dual-mode prompts = 398", 398, unifiedStyles.size)
+    assertEquals("316 immutable stylePrompts must remain untouched", 316, bankRepo.stylePrompts.size)
+
+    bankRepo.allLanes.forEach { lane ->
+      assertTrue(
+        "Lane '$lane' must have expanded dual-mode prompts in unified Style Bank",
+        unifiedStyles.any { it.isExpandedAddition && it.subgenre.equals(lane, ignoreCase = true) }
+      )
+    }
+  }
+
+  @Test
+  fun build_screen_structures_picker_filters_previews_favorites_applies_and_undoes() {
+    val vm = MainViewModel(app)
+    vm.setJobType(JobType.PRESERVE)
+    val initialLyrics = "[Intro]\n(Initial sample)\n[End]"
+    vm.updateLyricsMap(initialLyrics)
+
+    composeTestRule.setContent {
+      BooDaBeatTheme {
+        Box(modifier = Modifier.fillMaxSize()) {
+          BuildScreen(viewModel = vm)
+        }
+      }
+    }
+    composeTestRule.waitForIdle()
+
+    // Scroll to Quick Actions Structures button and verify >= 48dp touch target
+    composeTestRule.onNodeWithTag("build_list")
+      .performScrollToNode(hasTestTag("action_open_structures_picker"))
+    composeTestRule.onNodeWithTag("action_open_structures_picker")
+      .performScrollTo()
+      .assertIsDisplayed()
+      .assertHeightIsAtLeast(48.dp)
+      .performClick()
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("structures_picker_modal").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("structure_live_preview_panel").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("structure_preview_char_count").assertIsDisplayed()
+
+    // Filter to Original mode & search for Anthem
+    composeTestRule.onNodeWithTag("structures_mode_original")
+      .assertHeightIsAtLeast(48.dp)
+      .performClick()
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("input_structures_search").performTextInput("Anthem")
+    composeTestRule.waitForIdle()
+
+    val anthemId = "exp_struct_original_festival_808"
+    composeTestRule.onNodeWithTag("structure_fav_$anthemId")
+      .assertHeightIsAtLeast(48.dp)
+      .performClick()
+    composeTestRule.waitForIdle()
+    assertTrue(vm.favoriteStructureIds.value.contains(anthemId))
+
+    composeTestRule.onNodeWithTag("structure_item_$anthemId").performClick()
+    composeTestRule.waitForIdle()
+
+    // Apply structure
+    composeTestRule.onNodeWithTag("action_apply_selected_structure")
+      .assertHeightIsAtLeast(48.dp)
+      .performClick()
+    composeTestRule.waitForIdle()
+
+    assertTrue(vm.lyricsMap.value.contains("Anthem Double Drop"))
+    assertTrue(vm.lyricsMap.value.trimEnd().endsWith("[End]"))
+    assertEquals(JobType.ORIGINAL, vm.jobType.value)
+    assertNotNull(vm.structureUndoSnapshot.value)
+
+    // Scroll back up to top of Build list to verify Undo banner reverts cleanly
+    composeTestRule.onNodeWithTag("build_list")
+      .performScrollToNode(hasTestTag("build_structure_undo_banner"))
+    composeTestRule.onNodeWithTag("action_undo_structure")
+      .assertIsDisplayed()
+      .assertHeightIsAtLeast(48.dp)
+      .performClick()
+    composeTestRule.waitForIdle()
+
+    assertEquals(initialLyrics, vm.lyricsMap.value)
+    assertEquals(JobType.PRESERVE, vm.jobType.value)
+    assertNull(vm.structureUndoSnapshot.value)
+  }
+
+  @Test
+  fun library_style_bank_41_lanes_dual_mode_favorites_and_preserve_apply_work() {
+    val vm = MainViewModel(app)
+    vm.setJobType(JobType.ORIGINAL)
+
+    composeTestRule.setContent {
+      BooDaBeatTheme {
+        Box(modifier = Modifier.fillMaxSize()) {
+          LibraryScreen(viewModel = vm)
+        }
+      }
+    }
+    composeTestRule.waitForIdle()
+
+    // Switch to Style Bank tab
+    composeTestRule.onNodeWithTag("library_mode_bank")
+      .assertIsDisplayed()
+      .assertHeightIsAtLeast(48.dp)
+      .performClick()
+    composeTestRule.waitForIdle()
+
+    // Filter to expansion lane "Tread" via search + verify card appears
+    composeTestRule.onNodeWithTag("input_library_search").performTextInput("Philadelphia club edge")
+    composeTestRule.waitForIdle()
+
+    val treadCardId = "exp_style_41_tread_b"
+    composeTestRule.onNodeWithTag("library_list")
+      .performScrollToNode(hasTestTag("bank_card_$treadCardId"))
+    composeTestRule.onNodeWithTag("bank_fav_$treadCardId")
+      .performScrollTo()
+      .assertHeightIsAtLeast(48.dp)
+      .performClick()
+    composeTestRule.waitForIdle()
+    assertTrue(vm.favoriteStyleIds.value.contains(treadCardId))
+
+    // Switch preview to Preserve -> auto Lock Line check & apply to Build
+    composeTestRule.onNodeWithTag("bank_mode_switch_${treadCardId}_preserve")
+      .performScrollTo()
+      .assertHeightIsAtLeast(48.dp)
+      .performClick()
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("bank_prompt_apply_$treadCardId")
+      .performScrollTo()
+      .assertHeightIsAtLeast(48.dp)
+      .performClick()
+    composeTestRule.waitForIdle()
+
+    assertEquals(StudioTab.BUILD, vm.currentTab.value)
+    assertEquals(JobType.PRESERVE, vm.jobType.value)
+    assertEquals("Tread", vm.activeLane.value)
+    assertTrue(vm.stylePrompt.value.startsWith(LOCK_LINE))
+    assertTrue(vm.stylePrompt.value.length <= STYLE_LIMIT)
+  }
+
+  @Test
+  fun blueprints_and_full_backup_v2_preserve_structure_and_style_favorites() {
+    runBlocking {
+      val vm = MainViewModel(app)
+      vm.toggleFavoriteStructure("exp_struct_preserve_sub_drop")
+      vm.toggleFavoriteStyle("exp_style_1_trap_a")
+
+      val json = vm.buildFullStudioBackupJson()
+      val validation = vm.validateFullStudioBackup(json)
+      assertTrue(validation.isValid)
+      val payload = validation.payload!!
+      assertTrue(payload.favoriteStructureIds.contains("exp_struct_preserve_sub_drop"))
+      assertTrue(payload.favoriteStyleIds.contains("exp_style_1_trap_a"))
+    }
   }
 }

@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.PushPin
@@ -84,7 +85,8 @@ fun QuickTemplatesBar(
   onSaveCurrentClick: () -> Unit,
   onBrowseAllClick: () -> Unit,
   modifier: Modifier = Modifier,
-  appliedTemplateId: Long? = null
+  appliedTemplateId: Long? = null,
+  onBrowseBlueprintsClick: (() -> Unit)? = null
 ) {
   var pinnedOnly by rememberSaveable { mutableStateOf(false) }
   val visibleTemplates = remember(templates, pinnedOnly) {
@@ -100,38 +102,63 @@ fun QuickTemplatesBar(
       .testTag("build_quick_templates_bar")
   ) {
     Column(modifier = Modifier.padding(12.dp)) {
-      FlowRow(
+      Column(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+        verticalArrangement = Arrangement.spacedBy(6.dp)
       ) {
         Row(
+          modifier = Modifier.fillMaxWidth(),
           verticalAlignment = Alignment.CenterVertically,
-          modifier = Modifier.align(Alignment.CenterVertically).padding(end = 6.dp)
+          horizontalArrangement = Arrangement.SpaceBetween
         ) {
-          Icon(
-            imageVector = Icons.Default.Bookmarks,
-            contentDescription = null,
-            tint = AmberGold,
-            modifier = Modifier.size(16.dp)
-          )
-          Spacer(modifier = Modifier.width(6.dp))
-          Text(
-            text = "QUICK TEMPLATES",
-            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-            color = AmberGold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-          )
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.weight(1f, fill = false).padding(end = 6.dp)
+          ) {
+            Icon(
+              imageVector = Icons.Default.Bookmarks,
+              contentDescription = null,
+              tint = AmberGold,
+              modifier = Modifier.size(16.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+              text = "QUICK TEMPLATES",
+              style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+              color = AmberGold,
+              maxLines = 1,
+              softWrap = false
+            )
+          }
+
+          Surface(
+            color = StudioCardElevated,
+            shape = RoundedCornerShape(6.dp)
+          ) {
+            Text(
+              text = "${visibleTemplates.size}/${templates.size}",
+              style = MonospaceMetric.copy(fontSize = 10.sp),
+              color = StudioCyan,
+              maxLines = 1,
+              softWrap = false,
+              modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+            )
+          }
         }
 
         FlowRow(
-          horizontalArrangement = Arrangement.spacedBy(4.dp),
-          verticalArrangement = Arrangement.spacedBy(4.dp)
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-          TextButton(
+          OutlinedButton(
             onClick = { pinnedOnly = !pinnedOnly },
-            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+            border = BorderStroke(
+              width = 1.dp,
+              color = if (pinnedOnly) AmberGold.copy(alpha = 0.7f) else StudioBorder
+            ),
+            shape = RoundedCornerShape(8.dp),
             modifier = Modifier
               .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
               .semantics { contentDescription = if (pinnedOnly) "Show all quick templates" else "Show pinned quick templates only" }
@@ -143,18 +170,21 @@ fun QuickTemplatesBar(
               tint = if (pinnedOnly) AmberGold else TextMuted,
               modifier = Modifier.size(13.dp)
             )
-            Spacer(modifier = Modifier.width(3.dp))
+            Spacer(modifier = Modifier.width(4.dp))
             Text(
-              text = if (pinnedOnly) "Pinned" else "All",
+              text = if (pinnedOnly) "Pinned Only" else "All Modes",
               style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
               color = if (pinnedOnly) AmberGold else TextSecondary,
-              maxLines = 1
+              maxLines = 1,
+              softWrap = false
             )
           }
 
-          TextButton(
+          OutlinedButton(
             onClick = onBrowseAllClick,
-            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+            border = BorderStroke(1.dp, StudioCyan.copy(alpha = 0.55f)),
+            shape = RoundedCornerShape(8.dp),
             modifier = Modifier
               .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
               .semantics { contentDescription = "Open full templates library" }
@@ -164,7 +194,8 @@ fun QuickTemplatesBar(
               text = "All (${templates.size})",
               style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
               color = StudioCyan,
-              maxLines = 1
+              maxLines = 1,
+              softWrap = false
             )
           }
 
@@ -184,18 +215,42 @@ fun QuickTemplatesBar(
               text = "Save Preset",
               style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
               color = AmberGold,
-              maxLines = 1
+              maxLines = 1,
+              softWrap = false
             )
+          }
+
+          if (onBrowseBlueprintsClick != null) {
+            OutlinedButton(
+              onClick = onBrowseBlueprintsClick,
+              contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+              border = BorderStroke(1.dp, StudioCyan.copy(alpha = 0.75f)),
+              shape = RoundedCornerShape(8.dp),
+              modifier = Modifier
+                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                .semantics { contentDescription = "Browse Suno v6 prompt engineering blueprints" }
+                .testTag("action_open_blueprints_picker")
+            ) {
+              Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = StudioCyan, modifier = Modifier.size(14.dp))
+              Spacer(modifier = Modifier.width(4.dp))
+              Text(
+                text = "Blueprints",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = StudioCyan,
+                maxLines = 1,
+                softWrap = false
+              )
+            }
           }
         }
       }
 
-      Spacer(modifier = Modifier.height(6.dp))
+      Spacer(modifier = Modifier.height(8.dp))
 
       if (visibleTemplates.isEmpty()) {
         Text(
           text = if (pinnedOnly) {
-            "No pinned templates yet. Tap All or pin favorites in Library."
+            "No pinned templates yet. Tap Pinned Only again or pin favorites in Library."
           } else {
             "No saved templates yet. Tap Save Preset to store your current prompt & sliders."
           },
@@ -215,13 +270,10 @@ fun QuickTemplatesBar(
             val isApplied = appliedTemplateId != null && appliedTemplateId == template.id
             val isPreserve = JobType.fromString(template.jobType) == JobType.PRESERVE
             Surface(
-              color = when {
-                isApplied -> AmberContainer
-                else -> StudioCardElevated
-              },
+              color = if (isApplied) AmberContainer else StudioCardElevated,
               shape = RoundedCornerShape(10.dp),
               modifier = Modifier
-                .widthIn(min = 128.dp, max = 210.dp)
+                .widthIn(min = 148.dp, max = 236.dp)
                 .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                 .clip(RoundedCornerShape(10.dp))
                 .border(
@@ -242,7 +294,7 @@ fun QuickTemplatesBar(
                 .testTag("quick_template_chip_${template.id}")
             ) {
               Column(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.Center
               ) {
                 Row(
@@ -266,7 +318,7 @@ fun QuickTemplatesBar(
                   }
                   Text(
                     text = template.category,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
                     color = if (isPreserve) AmberGold else StudioCyan,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -275,16 +327,18 @@ fun QuickTemplatesBar(
                   if (template.bpmHint.isNotBlank()) {
                     Text(
                       text = "· ${template.bpmHint}",
-                      style = MonospaceMetric.copy(fontSize = 9.sp),
+                      style = MonospaceMetric.copy(fontSize = 10.sp),
                       color = TextSecondary,
-                      maxLines = 1
+                      maxLines = 1,
+                      softWrap = false
                     )
                   } else if (template.useCount > 0) {
                     Text(
                       text = "×${template.useCount}",
-                      style = MonospaceMetric.copy(fontSize = 9.sp),
+                      style = MonospaceMetric.copy(fontSize = 10.sp),
                       color = TextMuted,
-                      maxLines = 1
+                      maxLines = 1,
+                      softWrap = false
                     )
                   }
                 }
@@ -293,7 +347,7 @@ fun QuickTemplatesBar(
                   text = template.title,
                   style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                   color = TextPrimary,
-                  maxLines = 1,
+                  maxLines = 2,
                   overflow = TextOverflow.Ellipsis
                 )
               }

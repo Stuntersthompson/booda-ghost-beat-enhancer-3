@@ -52,6 +52,12 @@ interface PromptTemplateDao {
   @Query("UPDATE prompt_templates SET isPinned = :pinned WHERE id = :id")
   suspend fun setPinned(id: Long, pinned: Boolean)
 
+  @Query("SELECT * FROM prompt_templates ORDER BY isPinned DESC, useCount DESC, lastUsedAt DESC, id ASC")
+  suspend fun getAllTemplatesOnce(): List<PromptTemplateEntity>
+
   @Query("DELETE FROM prompt_templates WHERE id = :id")
   suspend fun deleteById(id: Long)
+
+  @Query("DELETE FROM prompt_templates")
+  suspend fun clearAllTemplates()
 }

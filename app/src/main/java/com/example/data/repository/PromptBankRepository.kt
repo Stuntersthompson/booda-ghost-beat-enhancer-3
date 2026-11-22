@@ -562,6 +562,86 @@ class PromptBankRepository(private val context: Context) {
     }
   }
 
+  /**
+   * Returns all 46 immutable bank structures alongside all new expanded PRESERVE & ORIGINAL structures.
+   */
+  fun getAllUnifiedStructures(): List<UnifiedStructureItem> {
+    ensureLoaded()
+    val originals = lyricsBoxTemplates.map { ExpandedLibraryCatalog.fromLegacyLyricsTemplate(it) }
+    return ExpandedLibraryCatalog.EXPANDED_STRUCTURES + originals
+  }
+
+  fun filterUnifiedStructures(
+    modeFilter: String = "All",
+    archetype: StructureArchetype = StructureArchetype.ALL,
+    query: String = "",
+    favoriteIds: Set<String> = emptySet(),
+    favoritesOnly: Boolean = false
+  ): List<UnifiedStructureItem> {
+    val tokens = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotBlank() }
+    return getAllUnifiedStructures()
+      .filter { item ->
+        val matchesMode = when (modeFilter) {
+          "Preserve" -> item.mode == JobType.PRESERVE
+          "Original" -> item.mode == JobType.ORIGINAL
+          else -> true
+        }
+        val matchesArchetype = archetype == StructureArchetype.ALL || item.archetype == archetype
+        val matchesFav = !favoritesOnly || favoriteIds.contains(item.id)
+        val matchesQuery = if (tokens.isEmpty()) true else {
+          val hay = "${item.title} ${item.subtitle} ${item.laneOrTopic} ${item.archetype.label} ${item.mode.value} ${item.text}".lowercase()
+          tokens.all { hay.contains(it) }
+        }
+        matchesMode && matchesArchetype && matchesFav && matchesQuery
+      }
+      .sortedWith(
+        compareByDescending<UnifiedStructureItem> { favoriteIds.contains(it.id) }
+          .thenByDescending { it.isExpandedAddition }
+      )
+  }
+
+  /**
+   * Returns all 316 immutable classic bank style prompts alongside the 82 dual-mode prompts across all 41 lanes.
+   */
+  fun getAllUnifiedStylePrompts(): List<UnifiedStyleBankItem> {
+    ensureLoaded()
+    val classics = stylePrompts.map { sp ->
+      ExpandedLibraryCatalog.fromLegacyStylePrompt(sp) { lane -> resolveGenreFamily(lane) }
+    }
+    return ExpandedLibraryCatalog.EXPANDED_STYLE_PROMPTS + classics
+  }
+
+  fun filterUnifiedStylePrompts(
+    trackFilter: String = "All",
+    laneFilter: String = "All",
+    query: String = "",
+    favoriteIds: Set<String> = emptySet(),
+    favoritesOnly: Boolean = false
+  ): List<UnifiedStyleBankItem> {
+    val tokens = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotBlank() }
+    return getAllUnifiedStylePrompts()
+      .filter { item ->
+        val matchesTrack = when (trackFilter) {
+          "Dual-Mode (41 Lanes)" -> item.isExpandedAddition || item.isDualMode
+          "Track 1 (Original)" -> item.trackNumber == 1
+          "Track 2 (Preserve)" -> item.trackNumber == 2
+          "Track 3 (Universal)" -> item.trackNumber == 3
+          else -> true
+        }
+        val matchesLane = if (laneFilter == "All") true else item.subgenre.equals(laneFilter, ignoreCase = true)
+        val matchesFav = !favoritesOnly || favoriteIds.contains(item.id)
+        val matchesQuery = if (tokens.isEmpty()) true else {
+          val hay = "${item.originalText} ${item.preserveText} ${item.subgenre} ${item.family} ${item.trackBadge} ${item.focusLabel}".lowercase()
+          tokens.all { hay.contains(it) }
+        }
+        matchesTrack && matchesLane && matchesFav && matchesQuery
+      }
+      .sortedWith(
+        compareByDescending<UnifiedStyleBankItem> { favoriteIds.contains(it.id) }
+          .thenByDescending { it.isExpandedAddition }
+      )
+  }
+
   companion object {
     const val ALL_FAMILIES_LABEL = "All Families"
 

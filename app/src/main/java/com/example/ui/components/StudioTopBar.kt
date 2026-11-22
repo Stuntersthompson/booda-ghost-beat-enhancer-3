@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Handyman
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tune
@@ -35,6 +36,7 @@ fun StudioTopBar(
   jobType: JobType,
   onJobTypeChanged: (JobType) -> Unit,
   onLaneClick: () -> Unit,
+  onToolsClick: () -> Unit = {},
   onSettingsClick: () -> Unit = {}
 ) {
   Surface(
@@ -48,8 +50,10 @@ fun StudioTopBar(
     Column(
       modifier = Modifier
         .fillMaxWidth()
-        .padding(horizontal = 14.dp, vertical = 10.dp)
+        .padding(horizontal = 12.dp, vertical = 8.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+      // Row 1: Brand Logo + Full Untruncated App Name + Tools & Settings Actions
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -59,7 +63,7 @@ fun StudioTopBar(
           verticalAlignment = Alignment.CenterVertically,
           modifier = Modifier
             .weight(1f)
-            .padding(end = 8.dp)
+            .padding(end = 4.dp)
         ) {
           BrandLogoImage(
             height = 44.dp,
@@ -72,16 +76,17 @@ fun StudioTopBar(
             Text(
               text = "BOODA BEAT ENHANCER",
               style = MaterialTheme.typography.titleSmall.copy(
+                fontSize = 14.sp,
                 fontWeight = FontWeight.Black,
-                letterSpacing = 0.4.sp
+                letterSpacing = 0.2.sp
               ),
               color = AmberGold,
               maxLines = 1,
               overflow = TextOverflow.Ellipsis
             )
             Text(
-              text = "Suno v6 Production Console",
-              style = MaterialTheme.typography.labelSmall,
+              text = "Suno v6 Studio · 41 Lanes",
+              style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
               color = TextSecondary,
               maxLines = 1,
               overflow = TextOverflow.Ellipsis
@@ -91,47 +96,22 @@ fun StudioTopBar(
 
         Row(
           verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(4.dp)
+          horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-          // Active Lane Selector Chip
-          Surface(
-            color = StudioCardElevated,
-            shape = RoundedCornerShape(16.dp),
+          IconButton(
+            onClick = onToolsClick,
             modifier = Modifier
               .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-              .clip(RoundedCornerShape(16.dp))
-              .clickable { onLaneClick() }
-              .border(1.dp, StudioBorder, RoundedCornerShape(16.dp))
-              .semantics {
-                role = Role.Button
-                contentDescription = "Active lane $activeLane. Tap to switch subgenre lane"
-              }
-              .testTag("active_lane_chip")
+              .testTag("action_open_tools")
           ) {
-            Row(
-              modifier = Modifier
-                .widthIn(max = 128.dp)
-                .padding(horizontal = 10.dp, vertical = 10.dp),
-              verticalAlignment = Alignment.CenterVertically
-            ) {
-              Icon(
-                imageVector = Icons.Default.Tune,
-                contentDescription = null,
-                tint = StudioCyan,
-                modifier = Modifier.size(14.dp)
-              )
-              Spacer(modifier = Modifier.width(5.dp))
-              Text(
-                text = activeLane,
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                color = TextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-              )
-            }
+            Icon(
+              imageVector = Icons.Default.Handyman,
+              contentDescription = "Studio Tools",
+              tint = StudioCyan,
+              modifier = Modifier.size(20.dp)
+            )
           }
 
-          // Studio Settings Drawer Button
           IconButton(
             onClick = onSettingsClick,
             modifier = Modifier
@@ -148,9 +128,58 @@ fun StudioTopBar(
         }
       }
 
-      Spacer(modifier = Modifier.height(10.dp))
+      // Row 2: Active Lane Selector Chip + Route Mode Selector
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        Text(
+          text = "ACTIVE LANE",
+          style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+          color = TextMuted
+        )
 
-      // Job Type Toggle Bar (Original vs Preserve)
+        Surface(
+          color = StudioCardElevated,
+          shape = RoundedCornerShape(12.dp),
+          modifier = Modifier
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable { onLaneClick() }
+            .border(1.dp, StudioBorder, RoundedCornerShape(12.dp))
+            .semantics {
+              role = Role.Button
+              contentDescription = "Active lane $activeLane. Tap to switch subgenre lane"
+            }
+            .testTag("active_lane_chip")
+        ) {
+          Row(
+            modifier = Modifier
+              .widthIn(min = 120.dp, max = 230.dp)
+              .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+          ) {
+            Icon(
+              imageVector = Icons.Default.Tune,
+              contentDescription = null,
+              tint = StudioCyan,
+              modifier = Modifier.size(14.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+              text = activeLane,
+              style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+              color = TextPrimary,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis
+            )
+          }
+        }
+      }
+
+      // Row 3: Job Type Toggle Bar (Preserve Extend vs Original Create)
       Row(
         modifier = Modifier
           .fillMaxWidth()
@@ -160,7 +189,6 @@ fun StudioTopBar(
         horizontalArrangement = Arrangement.spacedBy(4.dp)
       ) {
         val isPreserve = jobType == JobType.PRESERVE
-        // Preserve Button
         Box(
           modifier = Modifier
             .weight(1f)
@@ -191,7 +219,8 @@ fun StudioTopBar(
             Text(
               text = "PRESERVE (Extend)",
               style = MaterialTheme.typography.labelMedium.copy(
-                fontWeight = if (isPreserve) FontWeight.Bold else FontWeight.Normal
+                fontSize = 11.sp,
+                fontWeight = if (isPreserve) FontWeight.Bold else FontWeight.Medium
               ),
               color = if (isPreserve) Color.Black else TextSecondary,
               maxLines = 1,
@@ -200,7 +229,6 @@ fun StudioTopBar(
           }
         }
 
-        // Original Button
         Box(
           modifier = Modifier
             .weight(1f)
@@ -231,7 +259,8 @@ fun StudioTopBar(
             Text(
               text = "ORIGINAL (Create)",
               style = MaterialTheme.typography.labelMedium.copy(
-                fontWeight = if (!isPreserve) FontWeight.Bold else FontWeight.Normal
+                fontSize = 11.sp,
+                fontWeight = if (!isPreserve) FontWeight.Bold else FontWeight.Medium
               ),
               color = if (!isPreserve) Color.Black else TextSecondary,
               maxLines = 1,

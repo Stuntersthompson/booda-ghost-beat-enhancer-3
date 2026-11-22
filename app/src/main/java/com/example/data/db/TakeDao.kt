@@ -48,6 +48,12 @@ interface TakeDao {
   @Query("DELETE FROM takes WHERE id = :id")
   suspend fun deleteTakeById(id: Long)
 
+  @Query("SELECT * FROM takes ORDER BY id DESC")
+  suspend fun getAllTakesOnce(): List<TakeEntity>
+
+  @Query("DELETE FROM takes")
+  suspend fun clearAllTakes()
+
   @Query("SELECT COUNT(*) FROM takes")
   suspend fun getTakesCount(): Int
 

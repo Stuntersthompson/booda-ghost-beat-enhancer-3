@@ -3,13 +3,17 @@ package com.example.ui.components
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -19,6 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.input.pointer.pointerInput
@@ -37,7 +42,6 @@ import androidx.compose.ui.unit.sp
 import com.example.audio.PlaybackMath
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.MonospaceMetric
-import com.example.ui.theme.StudioBorder
 import com.example.ui.theme.StudioCardElevated
 import com.example.ui.theme.StudioCyan
 import kotlinx.coroutines.android.awaitFrame
@@ -56,11 +60,9 @@ private class ScrubberFrameSync {
 /**
  * Reusable high-performance audio scrubber overlay wrapping any waveform canvas.
  *
- * - Reads [progressProvider] strictly inside [drawWithCache] / [onDrawBehind] to avoid recomposition storms.
- * - Syncs playhead needle movement at 60 FPS during active playback.
- * - Suspends engine polling updates during drag gestures (`onScrubStart` -> `onScrubPreview` -> `onScrubEnd`)
- *   and renders a floating `mm:ss.ms` time readout tracking the playhead while preserving play/pause state.
- * - Handles empty audio (`durationMs <= 0L`), clamping outside `0f..1f`, loop wraparound, and TalkBack `Role.Slider`.
+ * - Reads [progressProvider] strictly inside [drawWithCache] / [onDrawWithContent] to avoid recomposition storms.
+ * - Supports draggable A-B loop-region scrub markers ([isLoopRegionEnabled], [loopStartFraction], [loopEndFraction]).
+ * - Syncs playhead needle movement at 60 FPS during active playback and handles empty audio cleanly.
  */
 @Composable
 fun WaveformScrubberOverlay(
@@ -76,6 +78,11 @@ fun WaveformScrubberOverlay(
   enabled: Boolean = durationMs > 0L,
   accentColor: Color = AmberGold,
   compact: Boolean = false,
+  loopStartFraction: Float = 0f,
+  loopEndFraction: Float = 1f,
+  isLoopRegionEnabled: Boolean = false,
+  onLoopStartChanged: ((Float) -> Unit)? = null,
+  onLoopEndChanged: ((Float) -> Unit)? = null,
   inspectionXState: MutableState<Float?>? = null,
   modifier: Modifier = Modifier,
   content: @Composable BoxScope.() -> Unit
@@ -87,14 +94,16 @@ fun WaveformScrubberOverlay(
   val frameSync = remember { ScrubberFrameSync() }
   val density = LocalDensity.current
 
-  // Ensure stray drag state clears cleanly if source becomes disabled or unmounted
+  val normLoop = remember(loopStartFraction, loopEndFraction, isLoopRegionEnabled) {
+    PlaybackMath.normalizeLoopRegion(loopStartFraction, loopEndFraction, isLoopRegionEnabled)
+  }
+
   LaunchedEffect(isScrubActive) {
     if (!isScrubActive) {
       dragFractionState.value = null
     }
   }
 
-  // Drive 60 FPS vsync ticks ONLY while actively playing & not paused for drag
   LaunchedEffect(isScrubActive, isPlaying, isScrubbing, durationMs) {
     if (isScrubActive && isPlaying && !isScrubbing) {
       while (true) {
@@ -186,11 +195,27 @@ fun WaveformScrubberOverlay(
         val thumbHaloColor = accentColor.copy(alpha = 0.32f)
         val thumbCoreColor = accentColor
         val inspectDash = PathEffect.dashPathEffect(floatArrayOf(6f, 4f))
+        val dimWingColor = Color.Black.copy(alpha = 0.36f)
+        val loopFillColor = StudioCyan.copy(alpha = 0.14f)
+        val loopEdgeColor = AmberGold
 
         onDrawWithContent {
           drawContent()
 
-          // Observe frame tick strictly inside draw phase
+          if (isScrubActive && normLoop.enabled && canvasWidth > 0f) {
+            val ax = (normLoop.startFraction * canvasWidth).coerceIn(0f, canvasWidth)
+            val bx = (normLoop.endFraction * canvasWidth).coerceIn(ax, canvasWidth)
+            if (ax > 0f) {
+              drawRect(color = dimWingColor, topLeft = Offset.Zero, size = Size(ax, canvasHeight))
+            }
+            if (bx < canvasWidth) {
+              drawRect(color = dimWingColor, topLeft = Offset(bx, 0f), size = Size(canvasWidth - bx, canvasHeight))
+            }
+            drawRect(color = loopFillColor, topLeft = Offset(ax, 0f), size = Size((bx - ax).coerceAtLeast(2f), canvasHeight))
+            drawLine(color = StudioCyan, start = Offset(ax, 0f), end = Offset(ax, canvasHeight), strokeWidth = 2.5f)
+            drawLine(color = loopEdgeColor, start = Offset(bx, 0f), end = Offset(bx, canvasHeight), strokeWidth = 2.5f)
+          }
+
           val frameNanos = frameTickState.longValue
           val dragFrac = dragFractionState.value
 
@@ -205,10 +230,14 @@ fun WaveformScrubberOverlay(
                 frameSync.lastSyncTimeMs = nowMs
                 engineFrac
               } else if (isPlaying && durationMs > 0L) {
-                // Smooth monotonic interpolation (capped <= 32ms lead) between polling syncs at 60 FPS
                 val deltaMs = (nowMs - frameSync.lastSyncTimeMs).coerceIn(0L, 32L)
                 val baseMs = PlaybackMath.computeSeekTargetMs(frameSync.lastEngineProgress, durationMs)
-                val nextMs = PlaybackMath.advanceLoopPositionMs(baseMs + deltaMs, durationMs, isLooping)
+                val nextMs = PlaybackMath.advanceLoopPositionInRegionMs(
+                  nextMs = baseMs + deltaMs,
+                  durationMs = durationMs,
+                  isLooping = isLooping,
+                  loopRegion = normLoop
+                )
                 PlaybackMath.computeNormalizedProgress(nextMs, durationMs)
               } else {
                 engineFrac
@@ -261,6 +290,84 @@ fun WaveformScrubberOverlay(
       .testTag("waveform_scrubber_overlay")
   ) {
     content()
+
+    // Draggable A & B Loop Region Markers
+    if (isScrubActive && normLoop.enabled && !compact) {
+      val containerWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
+      val handleSizePx = with(density) { 48.dp.toPx() }
+      val maxOffsetPx = (containerWidthPx - handleSizePx).coerceAtLeast(0f)
+      val currentStartState = rememberUpdatedState(normLoop.startFraction)
+      val currentEndState = rememberUpdatedState(normLoop.endFraction)
+
+      // Marker A Handle
+      val startX = (normLoop.startFraction * containerWidthPx - handleSizePx * 0.5f).coerceIn(0f, maxOffsetPx)
+      Box(
+        contentAlignment = Alignment.TopCenter,
+        modifier = Modifier
+          .offset { IntOffset(startX.roundToInt(), 0) }
+          .size(48.dp)
+          .pointerInput(containerWidthPx, onLoopStartChanged) {
+            detectHorizontalDragGestures { change, dragAmount ->
+              change.consume()
+              val deltaFrac = dragAmount / containerWidthPx
+              val next = (currentStartState.value + deltaFrac).coerceIn(0f, currentEndState.value - PlaybackMath.MIN_LOOP_SPAN_FRACTION)
+              onLoopStartChanged?.invoke(next)
+            }
+          }
+          .semantics {
+            contentDescription = "Loop marker A at ${(normLoop.startFraction * 100).roundToInt()} percent"
+          }
+          .testTag("marker_loop_a")
+      ) {
+        Surface(
+          color = StudioCyan,
+          shape = RoundedCornerShape(bottomStart = 6.dp, bottomEnd = 6.dp),
+          modifier = Modifier.border(1.dp, Color.Black, RoundedCornerShape(bottomStart = 6.dp, bottomEnd = 6.dp))
+        ) {
+          Text(
+            text = "A",
+            style = MonospaceMetric.copy(fontSize = 10.sp, fontWeight = FontWeight.Black),
+            color = Color.Black,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+          )
+        }
+      }
+
+      // Marker B Handle
+      val endX = (normLoop.endFraction * containerWidthPx - handleSizePx * 0.5f).coerceIn(0f, maxOffsetPx)
+      Box(
+        contentAlignment = Alignment.BottomCenter,
+        modifier = Modifier
+          .align(Alignment.BottomStart)
+          .offset { IntOffset(endX.roundToInt(), 0) }
+          .size(48.dp)
+          .pointerInput(containerWidthPx, onLoopEndChanged) {
+            detectHorizontalDragGestures { change, dragAmount ->
+              change.consume()
+              val deltaFrac = dragAmount / containerWidthPx
+              val next = (currentEndState.value + deltaFrac).coerceIn(currentStartState.value + PlaybackMath.MIN_LOOP_SPAN_FRACTION, 1f)
+              onLoopEndChanged?.invoke(next)
+            }
+          }
+          .semantics {
+            contentDescription = "Loop marker B at ${(normLoop.endFraction * 100).roundToInt()} percent"
+          }
+          .testTag("marker_loop_b")
+      ) {
+        Surface(
+          color = AmberGold,
+          shape = RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp),
+          modifier = Modifier.border(1.dp, Color.Black, RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp))
+        ) {
+          Text(
+            text = "B",
+            style = MonospaceMetric.copy(fontSize = 10.sp, fontWeight = FontWeight.Black),
+            color = Color.Black,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+          )
+        }
+      }
+    }
 
     // Floating mm:ss.ms time pill tracking the active drag playhead
     val activeDrag = dragFractionState.value

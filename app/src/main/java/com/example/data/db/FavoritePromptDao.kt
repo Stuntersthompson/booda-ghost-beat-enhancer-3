@@ -33,6 +33,9 @@ interface FavoritePromptDao {
   @Query("SELECT COUNT(*) FROM favorite_prompts")
   suspend fun getFavoritesCount(): Int
 
+  @Query("SELECT * FROM favorite_prompts ORDER BY savedAt DESC")
+  suspend fun getAllFavoritesOnce(): List<FavoritePromptEntity>
+
   @Query("DELETE FROM favorite_prompts")
   suspend fun clearAllFavorites()
 }

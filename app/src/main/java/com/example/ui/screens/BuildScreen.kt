@@ -7,6 +7,7 @@ import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -14,6 +15,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAddCheck
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -36,12 +38,15 @@ import com.example.audio.PlaybackMath
 import com.example.data.model.*
 import com.example.data.repository.HistoryImportMode
 import com.example.ui.components.BeatIntensityCanvasMeter
+import com.example.ui.components.BlueprintCustomizerSheet
+import com.example.ui.components.BlueprintLibraryPickerModal
 import com.example.ui.components.CompactWaveformMeter
 import com.example.ui.components.PromptBox
 import com.example.ui.components.QuickTemplatesBar
 import com.example.ui.components.RecentPromptsHistoryCard
 import com.example.ui.components.SaveTemplateDialog
 import com.example.ui.components.SettingsCardView
+import com.example.ui.components.StructuresPickerSheet
 import com.example.ui.components.SunoPromptWorkstation
 import com.example.ui.theme.*
 import com.example.viewmodel.MainViewModel
@@ -76,6 +81,8 @@ fun BuildScreen(viewModel: MainViewModel) {
   val playbackDurationMs by viewModel.playbackDurationMs.collectAsStateWithLifecycle()
   val isLoopingAudio by viewModel.isLoopingAudio.collectAsStateWithLifecycle()
   val isScrubbingAudio by viewModel.isScrubbingAudio.collectAsStateWithLifecycle()
+  val loopRegion by viewModel.loopRegion.collectAsStateWithLifecycle()
+  val snapLoopToBeat by viewModel.snapLoopToBeat.collectAsStateWithLifecycle()
   val handoffStepsDone by viewModel.handoffStepsDone.collectAsStateWithLifecycle()
   val recentHistory by viewModel.recentPromptHistory.collectAsStateWithLifecycle()
   val promptTemplates by viewModel.promptTemplates.collectAsStateWithLifecycle()
@@ -83,9 +90,23 @@ fun BuildScreen(viewModel: MainViewModel) {
   val beatMeterSnapshot by viewModel.beatMeterSnapshot.collectAsStateWithLifecycle()
   val micTranscriptionState by viewModel.micTranscriptionState.collectAsStateWithLifecycle()
   val micPermissionDenied by viewModel.micPermissionDenied.collectAsStateWithLifecycle()
+  val modeSwitchUndoSnapshot by viewModel.modeSwitchUndoSnapshot.collectAsStateWithLifecycle()
+  val randomizeUndoSnapshot by viewModel.randomizeUndoSnapshot.collectAsStateWithLifecycle()
+  val randomizeLocks by viewModel.randomizeLocks.collectAsStateWithLifecycle()
+  val blueprintUndoSnapshot by viewModel.blueprintUndoSnapshot.collectAsStateWithLifecycle()
+  val structureUndoSnapshot by viewModel.structureUndoSnapshot.collectAsStateWithLifecycle()
+  val favoriteStructureIds by viewModel.favoriteStructureIds.collectAsStateWithLifecycle()
+  val unifiedStructures = remember(viewModel.bankRepo.isLoaded) {
+    viewModel.bankRepo.getAllUnifiedStructures()
+  }
 
   var showSaveModal by rememberSaveable { mutableStateOf(false) }
   var showSaveTemplateModal by rememberSaveable { mutableStateOf(false) }
+  var showBlueprintPicker by rememberSaveable { mutableStateOf(false) }
+  var showStructuresPicker by rememberSaveable { mutableStateOf(false) }
+  var selectedBlueprintForCustomizer by remember { mutableStateOf<SunoEngineeringBlueprint?>(null) }
+  var showSlotCustomizerModal by rememberSaveable { mutableStateOf(false) }
+  var customSlotIndex by rememberSaveable { mutableIntStateOf(0) }
   var takeNameInput by rememberSaveable { mutableStateOf("") }
   var beatTitleInput by rememberSaveable { mutableStateOf("") }
   var showExcludeDropdown by remember { mutableStateOf(false) }
@@ -308,18 +329,89 @@ fun BuildScreen(viewModel: MainViewModel) {
           } else null,
           activeLane = activeLane,
           beatResetKey = audioAnalysis?.fileName ?: activeLane,
+          loopStartFraction = loopRegion.startFraction,
+          loopEndFraction = loopRegion.endFraction,
+          isLoopRegionEnabled = loopRegion.enabled,
+          onLoopStartChanged = if (hasPlayableAudio && !isRecording) {
+            { viewModel.setLoopStartFraction(it) }
+          } else null,
+          onLoopEndChanged = if (hasPlayableAudio && !isRecording) {
+            { viewModel.setLoopEndFraction(it) }
+          } else null,
           modifier = Modifier
             .fillMaxWidth()
             .height(48.dp)
         )
 
         if (hasPlayableAudio && !isRecording && playbackDurationMs > 0L) {
-          Spacer(modifier = Modifier.height(4.dp))
+          Spacer(modifier = Modifier.height(6.dp))
           Text(
             text = "Tap or drag waveform to scrub (${PlaybackMath.formatDurationMmSs(playbackPositionMs)} / ${PlaybackMath.formatDurationMmSs(playbackDurationMs)})",
             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
             color = TextMuted
           )
+          Spacer(modifier = Modifier.height(6.dp))
+          FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.fillMaxWidth()
+          ) {
+            OutlinedButton(
+              onClick = { viewModel.markLoopStartAtPlayhead(context) },
+              contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+              shape = RoundedCornerShape(8.dp),
+              modifier = Modifier
+                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                .testTag("build_action_set_loop_a")
+            ) {
+              Text(
+                text = if (loopRegion.enabled) "Set A (${PlaybackMath.formatDurationMmSs((loopRegion.startFraction * playbackDurationMs).toLong())})" else "Set A",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = StudioCyan
+              )
+            }
+            OutlinedButton(
+              onClick = { viewModel.markLoopEndAtPlayhead(context) },
+              contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+              shape = RoundedCornerShape(8.dp),
+              modifier = Modifier
+                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                .testTag("build_action_set_loop_b")
+            ) {
+              Text(
+                text = if (loopRegion.enabled) "Set B (${PlaybackMath.formatDurationMmSs((loopRegion.endFraction * playbackDurationMs).toLong())})" else "Set B",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = AmberGold
+              )
+            }
+            if (loopRegion.enabled) {
+              OutlinedButton(
+                onClick = { viewModel.clearLoopRegion() },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier
+                  .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                  .testTag("build_action_clear_loop")
+              ) {
+                Text("Clear A-B", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+              }
+            }
+            val hasBpm = audioAnalysis?.takeIf { it.isAudioMeasured }?.bpm != null
+            FilterChip(
+              selected = snapLoopToBeat && hasBpm,
+              enabled = hasBpm,
+              onClick = { viewModel.toggleSnapLoopToBeat() },
+              label = {
+                Text(
+                  text = if (hasBpm) "Beat Snap" else "Beat Snap (Unread BPM)",
+                  style = MaterialTheme.typography.labelSmall
+                )
+              },
+              modifier = Modifier
+                .defaultMinSize(minHeight = 48.dp)
+                .testTag("build_action_beat_snap")
+            )
+          }
         }
 
         Spacer(modifier = Modifier.height(10.dp))
@@ -334,6 +426,130 @@ fun BuildScreen(viewModel: MainViewModel) {
     }
   }
 
+  val undoBannersSection: @Composable () -> Unit = {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+      modeSwitchUndoSnapshot?.let { snap ->
+        Surface(
+          color = StudioCardElevated,
+          shape = RoundedCornerShape(10.dp),
+          modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, AmberGold.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+            .testTag("build_mode_switch_undo_banner")
+        ) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Text(
+              text = snap.fixSummary.ifBlank { "Mode switched" },
+              style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+              color = TextPrimary,
+              modifier = Modifier.weight(1f)
+            )
+            TextButton(
+              onClick = { viewModel.undoModeSwitch(context) },
+              modifier = Modifier
+                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                .testTag("action_undo_mode_switch")
+            ) {
+              Text("Undo", color = AmberGold, fontWeight = FontWeight.Bold)
+            }
+            IconButton(
+              onClick = { viewModel.dismissModeSwitchUndo() },
+              modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            ) {
+              Icon(Icons.Default.Close, contentDescription = "Dismiss mode switch notice", tint = TextMuted, modifier = Modifier.size(16.dp))
+            }
+          }
+        }
+      }
+
+      blueprintUndoSnapshot?.let { snap ->
+        Surface(
+          color = StudioCardElevated,
+          shape = RoundedCornerShape(10.dp),
+          modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, StudioCyan.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+            .testTag("build_blueprint_undo_banner")
+        ) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Text(
+              text = snap.fixSummary.ifBlank { "Blueprint inserted" },
+              style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+              color = StudioCyan,
+              modifier = Modifier.weight(1f)
+            )
+            TextButton(
+              onClick = { viewModel.undoBlueprintInsertion(context) },
+              modifier = Modifier
+                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                .testTag("action_undo_blueprint")
+            ) {
+              Text("Undo", color = AmberGold, fontWeight = FontWeight.Bold)
+            }
+            IconButton(
+              onClick = { viewModel.dismissBlueprintUndo() },
+              modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            ) {
+              Icon(Icons.Default.Close, contentDescription = "Dismiss blueprint insertion notice", tint = TextMuted, modifier = Modifier.size(16.dp))
+            }
+          }
+        }
+      }
+
+      structureUndoSnapshot?.let { snap ->
+        Surface(
+          color = StudioCardElevated,
+          shape = RoundedCornerShape(10.dp),
+          modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, StudioWinner.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
+            .testTag("build_structure_undo_banner")
+        ) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Text(
+              text = snap.fixSummary.ifBlank { "Structure applied" },
+              style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+              color = StudioWinner,
+              modifier = Modifier.weight(1f)
+            )
+            TextButton(
+              onClick = { viewModel.undoStructureApplication(context) },
+              modifier = Modifier
+                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                .testTag("action_undo_structure")
+            ) {
+              Text("Undo", color = AmberGold, fontWeight = FontWeight.Bold)
+            }
+            IconButton(
+              onClick = { viewModel.dismissStructureUndo() },
+              modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            ) {
+              Icon(Icons.Default.Close, contentDescription = "Dismiss structure application notice", tint = TextMuted, modifier = Modifier.size(16.dp))
+            }
+          }
+        }
+      }
+    }
+  }
+
   val quickTemplatesSection: @Composable () -> Unit = {
     QuickTemplatesBar(
       templates = promptTemplates,
@@ -342,148 +558,260 @@ fun BuildScreen(viewModel: MainViewModel) {
         viewModel.applyPromptTemplate(template, context = context, switchToBuild = false)
       },
       onSaveCurrentClick = { showSaveTemplateModal = true },
-      onBrowseAllClick = { viewModel.setTab(StudioTab.LIBRARY) }
+      onBrowseAllClick = { viewModel.setTab(StudioTab.LIBRARY) },
+      onBrowseBlueprintsClick = { showBlueprintPicker = true }
     )
   }
 
   val quickActionsRow: @Composable () -> Unit = {
-    Row(
-      modifier = Modifier.fillMaxWidth(),
-      horizontalArrangement = Arrangement.spacedBy(8.dp),
-      verticalAlignment = Alignment.CenterVertically
-    ) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
       Row(
-        modifier = Modifier.weight(1f),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
       ) {
-        Button(
-          onClick = { viewModel.injectSlotTemplate(context = context) },
-          colors = ButtonDefaults.buttonColors(containerColor = StudioCardElevated),
-          shape = RoundedCornerShape(8.dp),
-          contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-          modifier = Modifier
-            .weight(1f)
-            .defaultMinSize(minHeight = 48.dp)
-            .testTag("action_inject_slot")
+        Row(
+          modifier = Modifier.weight(1f),
+          horizontalArrangement = Arrangement.spacedBy(4.dp),
+          verticalAlignment = Alignment.CenterVertically
         ) {
-          Icon(Icons.Default.Bolt, contentDescription = null, tint = AmberGold, modifier = Modifier.size(16.dp))
-          Spacer(modifier = Modifier.width(4.dp))
-          Text("Slot Inject", style = MaterialTheme.typography.labelMedium, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        Box {
-          FilledTonalIconButton(
-            onClick = { showSlotPickerMenu = true },
-            colors = IconButtonDefaults.filledTonalIconButtonColors(containerColor = StudioCardElevated),
+          Button(
+            onClick = { viewModel.injectSlotTemplate(context = context) },
+            colors = ButtonDefaults.buttonColors(containerColor = StudioCardElevated),
+            shape = RoundedCornerShape(8.dp),
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
             modifier = Modifier
-              .size(48.dp)
-              .testTag("action_slot_picker")
+              .weight(1f)
+              .defaultMinSize(minHeight = 48.dp)
+              .testTag("action_inject_slot")
           ) {
-            Icon(
-              imageVector = Icons.Default.ArrowDropDown,
-              contentDescription = "Choose specific slot template",
-              tint = AmberGold
-            )
+            Icon(Icons.Default.Bolt, contentDescription = null, tint = AmberGold, modifier = Modifier.size(15.dp))
+            Spacer(modifier = Modifier.width(4.dp))
+            Text("Slot Inject", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = TextPrimary, maxLines = 1, softWrap = false)
           }
-          DropdownMenu(
-            expanded = showSlotPickerMenu,
-            onDismissRequest = { showSlotPickerMenu = false }
-          ) {
-            viewModel.bankRepo.slotTemplates.forEachIndexed { idx, slot ->
+          Box {
+            FilledTonalIconButton(
+              onClick = { showSlotPickerMenu = true },
+              colors = IconButtonDefaults.filledTonalIconButtonColors(containerColor = StudioCardElevated),
+              modifier = Modifier
+                .size(48.dp)
+                .testTag("action_slot_picker")
+            ) {
+              Icon(
+                imageVector = Icons.Default.ArrowDropDown,
+                contentDescription = "Choose or customize slot template",
+                tint = AmberGold
+              )
+            }
+            DropdownMenu(
+              expanded = showSlotPickerMenu,
+              onDismissRequest = { showSlotPickerMenu = false }
+            ) {
               DropdownMenuItem(
                 text = {
-                  Column {
-                    Text(
-                      text = "Slot #${slot.id} · ${slot.applicability}",
-                      style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                      color = AmberGold
-                    )
-                    Text(
-                      text = slot.slots.joinToString(", ").ifBlank { slot.text },
-                      style = MaterialTheme.typography.labelSmall,
-                      color = TextSecondary,
-                      maxLines = 1,
-                      overflow = TextOverflow.Ellipsis
-                    )
+                  Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Tune, contentDescription = null, tint = StudioCyan, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Customize Slots…", fontWeight = FontWeight.Bold, color = StudioCyan)
                   }
                 },
                 onClick = {
-                  viewModel.injectSlotTemplate(templateIndex = idx, context = context)
                   showSlotPickerMenu = false
+                  showSlotCustomizerModal = true
                 }
+              )
+              HorizontalDivider(color = StudioBorder)
+              viewModel.bankRepo.slotTemplates.forEachIndexed { idx, slot ->
+                DropdownMenuItem(
+                  text = {
+                    Column {
+                      Text(
+                        text = "Slot #${slot.id} · ${slot.applicability}",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = AmberGold
+                      )
+                      Text(
+                        text = slot.slots.joinToString(", ").ifBlank { slot.text },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                      )
+                    }
+                  },
+                  onClick = {
+                    customSlotIndex = idx
+                    viewModel.injectSlotTemplate(templateIndex = idx, context = context)
+                    showSlotPickerMenu = false
+                  }
+                )
+              }
+            }
+          }
+        }
+
+        Row(
+          modifier = Modifier.weight(1f),
+          horizontalArrangement = Arrangement.spacedBy(4.dp),
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Button(
+            onClick = { viewModel.randomizeAll(scope = selectedRandomizeScope, context = context) },
+            colors = ButtonDefaults.buttonColors(containerColor = StudioCardElevated),
+            shape = RoundedCornerShape(8.dp),
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+            modifier = Modifier
+              .weight(1f)
+              .defaultMinSize(minHeight = 48.dp)
+              .testTag("action_randomize_all")
+          ) {
+            Icon(Icons.Default.Shuffle, contentDescription = null, tint = StudioCyan, modifier = Modifier.size(15.dp))
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+              text = when (selectedRandomizeScope) {
+                RandomizeScope.FULL -> "Randomize"
+                RandomizeScope.DRUMS_AND_EXCLUDE -> "Drums+Excl"
+                RandomizeScope.SLIDERS_ONLY -> "Sliders"
+                RandomizeScope.TWIST_CURRENT_LANE -> "Twist Lane"
+              },
+              style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+              color = TextPrimary,
+              maxLines = 1,
+              softWrap = false
+            )
+          }
+          Box {
+            FilledTonalIconButton(
+              onClick = { showRandomizeScopeMenu = true },
+              colors = IconButtonDefaults.filledTonalIconButtonColors(containerColor = StudioCardElevated),
+              modifier = Modifier
+                .size(48.dp)
+                .testTag("action_randomize_scope")
+            ) {
+              Icon(
+                imageVector = Icons.Default.Tune,
+                contentDescription = "Choose Randomize scope and locks",
+                tint = StudioCyan,
+                modifier = Modifier.size(18.dp)
+              )
+            }
+            DropdownMenu(
+              expanded = showRandomizeScopeMenu,
+              onDismissRequest = { showRandomizeScopeMenu = false }
+            ) {
+              RandomizeScope.entries.forEach { scope ->
+                DropdownMenuItem(
+                  text = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                      Text(
+                        text = scope.label,
+                        fontWeight = if (scope == selectedRandomizeScope) FontWeight.Bold else FontWeight.Normal,
+                        color = if (scope == selectedRandomizeScope) StudioCyan else TextPrimary
+                      )
+                      if (scope == selectedRandomizeScope) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Icon(Icons.Default.Check, contentDescription = null, tint = StudioCyan, modifier = Modifier.size(14.dp))
+                      }
+                    }
+                  },
+                  onClick = {
+                    selectedRandomizeScope = scope
+                    showRandomizeScopeMenu = false
+                    viewModel.randomizeAll(scope = scope, context = context)
+                  }
+                )
+              }
+              HorizontalDivider(color = StudioBorder)
+              DropdownMenuItem(
+                text = {
+                  Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = randomizeLocks.lockLane, onCheckedChange = null)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Lock Lane", color = TextPrimary)
+                  }
+                },
+                onClick = { viewModel.setRandomizeLocks(randomizeLocks.copy(lockLane = !randomizeLocks.lockLane)) }
+              )
+              DropdownMenuItem(
+                text = {
+                  Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = randomizeLocks.lockExclude, onCheckedChange = null)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Lock Exclude", color = TextPrimary)
+                  }
+                },
+                onClick = { viewModel.setRandomizeLocks(randomizeLocks.copy(lockExclude = !randomizeLocks.lockExclude)) }
+              )
+              DropdownMenuItem(
+                text = {
+                  Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = randomizeLocks.lockSliders, onCheckedChange = null)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Lock Sliders", color = TextPrimary)
+                  }
+                },
+                onClick = { viewModel.setRandomizeLocks(randomizeLocks.copy(lockSliders = !randomizeLocks.lockSliders)) }
+              )
+              DropdownMenuItem(
+                text = {
+                  Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = randomizeLocks.bpmAwareMatching, onCheckedChange = null)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("BPM-Aware Matching", color = StudioCyan)
+                  }
+                },
+                onClick = { viewModel.setRandomizeLocks(randomizeLocks.copy(bpmAwareMatching = !randomizeLocks.bpmAwareMatching)) }
               )
             }
           }
         }
       }
 
+      if (randomizeUndoSnapshot != null) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.End
+        ) {
+          OutlinedButton(
+            onClick = { viewModel.undoLastRandomize(context) },
+            border = BorderStroke(1.dp, StudioCyan.copy(alpha = 0.65f)),
+            shape = RoundedCornerShape(8.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+            modifier = Modifier
+              .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+              .testTag("action_undo_randomize")
+          ) {
+            Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = null, tint = StudioCyan, modifier = Modifier.size(15.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Undo Roll", color = StudioCyan, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold))
+          }
+        }
+      }
+
       Row(
-        modifier = Modifier.weight(1f),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
       ) {
-        Button(
-          onClick = { viewModel.randomizeAll(scope = selectedRandomizeScope, context = context) },
-          colors = ButtonDefaults.buttonColors(containerColor = StudioCardElevated),
+        OutlinedButton(
+          onClick = { showStructuresPicker = true },
+          border = BorderStroke(1.dp, StudioWinner.copy(alpha = 0.7f)),
           shape = RoundedCornerShape(8.dp),
-          contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+          contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
           modifier = Modifier
             .weight(1f)
-            .defaultMinSize(minHeight = 48.dp)
-            .testTag("action_randomize_all")
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .testTag("action_open_structures_picker")
         ) {
-          Icon(Icons.Default.Shuffle, contentDescription = null, tint = StudioCyan, modifier = Modifier.size(16.dp))
-          Spacer(modifier = Modifier.width(4.dp))
+          Icon(Icons.AutoMirrored.Filled.PlaylistAddCheck, contentDescription = null, tint = StudioWinner, modifier = Modifier.size(16.dp))
+          Spacer(modifier = Modifier.width(6.dp))
           Text(
-            text = if (selectedRandomizeScope == RandomizeScope.FULL) "Randomize" else selectedRandomizeScope.label,
-            style = MaterialTheme.typography.labelMedium,
-            color = TextPrimary,
+            text = "Structures (${unifiedStructures.size})",
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+            color = StudioWinner,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
           )
-        }
-        Box {
-          FilledTonalIconButton(
-            onClick = { showRandomizeScopeMenu = true },
-            colors = IconButtonDefaults.filledTonalIconButtonColors(containerColor = StudioCardElevated),
-            modifier = Modifier
-              .size(48.dp)
-              .testTag("action_randomize_scope")
-          ) {
-            Icon(
-              imageVector = Icons.Default.Tune,
-              contentDescription = "Choose Randomize scope",
-              tint = StudioCyan,
-              modifier = Modifier.size(18.dp)
-            )
-          }
-          DropdownMenu(
-            expanded = showRandomizeScopeMenu,
-            onDismissRequest = { showRandomizeScopeMenu = false }
-          ) {
-            RandomizeScope.entries.forEach { scope ->
-              DropdownMenuItem(
-                text = {
-                  Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                      text = scope.label,
-                      fontWeight = if (scope == selectedRandomizeScope) FontWeight.Bold else FontWeight.Normal,
-                      color = if (scope == selectedRandomizeScope) StudioCyan else TextPrimary
-                    )
-                    if (scope == selectedRandomizeScope) {
-                      Spacer(modifier = Modifier.width(6.dp))
-                      Icon(Icons.Default.Check, contentDescription = null, tint = StudioCyan, modifier = Modifier.size(14.dp))
-                    }
-                  }
-                },
-                onClick = {
-                  selectedRandomizeScope = scope
-                  showRandomizeScopeMenu = false
-                  viewModel.randomizeAll(scope = scope, context = context)
-                }
-              )
-            }
-          }
         }
       }
     }
@@ -808,6 +1136,9 @@ fun BuildScreen(viewModel: MainViewModel) {
           contentPadding = PaddingValues(top = 12.dp, bottom = 80.dp),
           verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+          if (modeSwitchUndoSnapshot != null || blueprintUndoSnapshot != null || structureUndoSnapshot != null) {
+            item { undoBannersSection() }
+          }
           item { monitorCard() }
           item { quickTemplatesSection() }
           item { quickActionsRow() }
@@ -928,11 +1259,24 @@ fun BuildScreen(viewModel: MainViewModel) {
               limit = LYRICS_LIMIT,
               minLines = 6,
               extraHeaderAction = {
-                TextButton(
-                  onClick = { viewModel.updateLyricsMap(viewModel.bankRepo.buildV6LyricsMap(activeLane, jobType)) },
-                  modifier = Modifier.minimumInteractiveComponentSize()
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                  Text("Regen Map", style = MaterialTheme.typography.labelSmall, color = AmberGold)
+                  TextButton(
+                    onClick = { showStructuresPicker = true },
+                    modifier = Modifier
+                      .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                      .testTag("action_lyrics_pick_structure")
+                  ) {
+                    Text("Pick Structure", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = StudioWinner)
+                  }
+                  TextButton(
+                    onClick = { viewModel.updateLyricsMap(viewModel.bankRepo.buildV6LyricsMap(activeLane, jobType)) },
+                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                  ) {
+                    Text("Regen Map", style = MaterialTheme.typography.labelSmall, color = AmberGold)
+                  }
                 }
               },
               onCopy = { viewModel.copyToClipboard(context, "Lyrics Map", lyricsMap) }
@@ -950,6 +1294,9 @@ fun BuildScreen(viewModel: MainViewModel) {
         contentPadding = PaddingValues(top = 10.dp, bottom = 80.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
       ) {
+        if (modeSwitchUndoSnapshot != null || blueprintUndoSnapshot != null || structureUndoSnapshot != null) {
+          item { undoBannersSection() }
+        }
         item { monitorCard() }
         item { quickTemplatesSection() }
         item { quickActionsRow() }
@@ -1046,11 +1393,24 @@ fun BuildScreen(viewModel: MainViewModel) {
             limit = LYRICS_LIMIT,
             minLines = 6,
             extraHeaderAction = {
-              TextButton(
-                onClick = { viewModel.updateLyricsMap(viewModel.bankRepo.buildV6LyricsMap(activeLane, jobType)) },
-                modifier = Modifier.minimumInteractiveComponentSize()
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
               ) {
-                Text("Regen Map", style = MaterialTheme.typography.labelSmall, color = AmberGold)
+                TextButton(
+                  onClick = { showStructuresPicker = true },
+                  modifier = Modifier
+                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                    .testTag("action_lyrics_pick_structure")
+                ) {
+                  Text("Pick Structure", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = StudioWinner)
+                }
+                TextButton(
+                  onClick = { viewModel.updateLyricsMap(viewModel.bankRepo.buildV6LyricsMap(activeLane, jobType)) },
+                  modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                ) {
+                  Text("Regen Map", style = MaterialTheme.typography.labelSmall, color = AmberGold)
+                }
               }
             },
             onCopy = { viewModel.copyToClipboard(context, "Lyrics Map", lyricsMap) }
@@ -1153,6 +1513,194 @@ fun BuildScreen(viewModel: MainViewModel) {
       }
     )
   }
+
+  if (showBlueprintPicker) {
+    BlueprintLibraryPickerModal(
+      onSelectBlueprint = { bp ->
+        showBlueprintPicker = false
+        selectedBlueprintForCustomizer = bp
+      },
+      onDismiss = { showBlueprintPicker = false }
+    )
+  }
+
+  selectedBlueprintForCustomizer?.let { bp ->
+    val measuredBpm = audioAnalysis?.takeIf { it.isAudioMeasured }?.bpm?.toInt()
+    val measuredKey = audioAnalysis?.takeIf { it.isAudioMeasured }?.keyName?.takeIf { !it.equals("Unread", ignoreCase = true) }
+    BlueprintCustomizerSheet(
+      blueprint = bp,
+      measuredBpm = measuredBpm,
+      measuredKey = measuredKey,
+      initialDestination = BlueprintDestination.BUILD,
+      onDismiss = { selectedBlueprintForCustomizer = null },
+      onInsertBlueprint = { draft ->
+        viewModel.applyCustomizedBlueprint(bp, draft, context = context)
+        selectedBlueprintForCustomizer = null
+      },
+      onSaveAsPreset = { draft, customTitle ->
+        viewModel.saveCustomizedBlueprintAsTemplate(bp, draft, customTitle, context = context)
+      }
+    )
+  }
+
+  if (showStructuresPicker) {
+    StructuresPickerSheet(
+      allStructures = unifiedStructures,
+      favoriteStructureIds = favoriteStructureIds,
+      currentJobType = jobType,
+      onToggleFavorite = { id -> viewModel.toggleFavoriteStructure(id, context = context) },
+      onCopyStructure = { item -> viewModel.copyToClipboard(context, "Structure · ${item.title}", item.text) },
+      onApplyStructure = { item, syncMode ->
+        viewModel.applyStructureFromPicker(item, syncMode = syncMode, context = context)
+        showStructuresPicker = false
+      },
+      onDismiss = { showStructuresPicker = false }
+    )
+  }
+
+  if (showSlotCustomizerModal) {
+    SlotInjectCustomizerDialog(
+      viewModel = viewModel,
+      initialSlotIdx = customSlotIndex,
+      onDismiss = { showSlotCustomizerModal = false },
+      onInject = { idx, drum, sub808, texture, genre, append ->
+        viewModel.injectCustomSlotTemplate(
+          templateIndex = idx,
+          customDrumMove = drum,
+          custom808Move = sub808,
+          customTexture = texture,
+          customGenre = genre,
+          appendToStyle = append,
+          context = context
+        )
+        showSlotCustomizerModal = false
+      }
+    )
+  }
+}
+
+@Composable
+private fun SlotInjectCustomizerDialog(
+  viewModel: MainViewModel,
+  initialSlotIdx: Int,
+  onDismiss: () -> Unit,
+  onInject: (slotIndex: Int, drum: String, bass808: String, texture: String, genre: String, append: Boolean) -> Unit
+) {
+  val activeLane by viewModel.activeLane.collectAsStateWithLifecycle()
+  val templates = viewModel.bankRepo.slotTemplates
+  var slotIdx by rememberSaveable { mutableIntStateOf(initialSlotIdx.coerceIn(0, (templates.size - 1).coerceAtLeast(0))) }
+  var drumMove by rememberSaveable { mutableStateOf("") }
+  var bass808Move by rememberSaveable { mutableStateOf("") }
+  var textureMove by rememberSaveable { mutableStateOf("") }
+  var genreOverride by rememberSaveable { mutableStateOf(activeLane) }
+  var appendToStyle by rememberSaveable { mutableStateOf(false) }
+
+  val previewText = remember(slotIdx, drumMove, bass808Move, textureMove, genreOverride) {
+    viewModel.previewSlotInjection(slotIdx, drumMove, bass808Move, textureMove, genreOverride)
+  }
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    containerColor = StudioCardElevated,
+    title = {
+      Text("Customize Slot Inject", color = AmberGold, fontWeight = FontWeight.Bold)
+    },
+    text = {
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .testTag("slot_inject_customizer_dialog"),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+      ) {
+        if (templates.isNotEmpty()) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Text(
+              text = "Template #${templates[slotIdx].id} (${slotIdx + 1}/${templates.size})",
+              style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+              color = StudioCyan
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+              TextButton(
+                onClick = { slotIdx = if (slotIdx <= 0) templates.lastIndex else slotIdx - 1 },
+                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+              ) { Text("Prev", color = TextPrimary) }
+              TextButton(
+                onClick = { slotIdx = (slotIdx + 1) % templates.size },
+                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+              ) { Text("Next", color = AmberGold) }
+            }
+          }
+        }
+        OutlinedTextField(
+          value = genreOverride,
+          onValueChange = { genreOverride = it.take(40) },
+          label = { Text("[GENRE] / Lane", color = TextSecondary) },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth()
+        )
+        OutlinedTextField(
+          value = drumMove,
+          onValueChange = { drumMove = it.take(80) },
+          label = { Text("[DRUM MOVE] (blank = lane default)", color = TextSecondary) },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth()
+        )
+        OutlinedTextField(
+          value = bass808Move,
+          onValueChange = { bass808Move = it.take(80) },
+          label = { Text("[808 MOVE] (blank = lane default)", color = TextSecondary) },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth()
+        )
+        OutlinedTextField(
+          value = textureMove,
+          onValueChange = { textureMove = it.take(80) },
+          label = { Text("[TEXTURE] (blank = lane default)", color = TextSecondary) },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth()
+        )
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          modifier = Modifier.fillMaxWidth()
+        ) {
+          Checkbox(checked = appendToStyle, onCheckedChange = { appendToStyle = it })
+          Spacer(modifier = Modifier.width(6.dp))
+          Text("Append to current Style instead of replacing", style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+        }
+        Surface(color = StudioBg, shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
+          Text(
+            text = previewText,
+            style = MonospacePrompt.copy(fontSize = 11.sp),
+            color = StudioCyan,
+            modifier = Modifier.padding(8.dp)
+          )
+        }
+      }
+    },
+    confirmButton = {
+      Button(
+        onClick = { onInject(slotIdx, drumMove, bass808Move, textureMove, genreOverride, appendToStyle) },
+        colors = ButtonDefaults.buttonColors(containerColor = AmberGold),
+        modifier = Modifier
+          .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+          .testTag("action_confirm_custom_slot_inject")
+      ) {
+        Text("Inject Slot", color = Color.Black, fontWeight = FontWeight.Bold)
+      }
+    },
+    dismissButton = {
+      TextButton(
+        onClick = onDismiss,
+        modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+      ) {
+        Text("Cancel", color = TextSecondary)
+      }
+    }
+  )
 }
 
 @Composable
@@ -1390,6 +1938,7 @@ private fun BuildVoiceTranscriptionCard(
 
         is TranscriptionUiState.Success -> {
           Spacer(modifier = Modifier.height(8.dp))
+          var draftText by remember(state.text) { mutableStateOf(state.text) }
           Surface(
             color = StudioBg,
             shape = RoundedCornerShape(8.dp),
@@ -1403,7 +1952,7 @@ private fun BuildVoiceTranscriptionCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
               ) {
-                Text("TRANSCRIBED AUDIO", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = StudioWinner)
+                Text("TRANSCRIBED AUDIO (EDIT DRAFT)", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = StudioWinner)
                 IconButton(
                   onClick = onDismiss,
                   modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
@@ -1411,10 +1960,27 @@ private fun BuildVoiceTranscriptionCard(
                   Icon(Icons.Default.Close, contentDescription = "Dismiss transcript", tint = TextMuted, modifier = Modifier.size(16.dp))
                 }
               }
+              OutlinedTextField(
+                value = draftText,
+                onValueChange = { draftText = it.take(600) },
+                minLines = 2,
+                maxLines = 4,
+                textStyle = MonospacePrompt.copy(fontSize = 12.sp, color = TextPrimary),
+                colors = OutlinedTextFieldDefaults.colors(
+                  focusedContainerColor = StudioCard,
+                  unfocusedContainerColor = StudioCard,
+                  focusedBorderColor = StudioCyan,
+                  unfocusedBorderColor = StudioBorder
+                ),
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .testTag("input_dictation_draft")
+              )
+              Spacer(modifier = Modifier.height(4.dp))
               Text(
-                text = "\"${state.text}\"",
-                style = MonospacePrompt.copy(fontSize = 12.sp),
-                color = TextPrimary
+                text = "Note: Style insertion enforces 1,000c cap, Preserve Lock Line, and auto-strips artist names.",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                color = TextMuted
               )
               Spacer(modifier = Modifier.height(8.dp))
               Text(
@@ -1432,7 +1998,7 @@ private fun BuildVoiceTranscriptionCard(
                     selected = selectedSectionTag == tag,
                     onClick = { selectedSectionTag = tag },
                     label = { Text(tag, style = MaterialTheme.typography.labelSmall) },
-                    modifier = Modifier.defaultMinSize(minHeight = 40.dp)
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                   )
                 }
                 FilterChip(
@@ -1444,7 +2010,7 @@ private fun BuildVoiceTranscriptionCard(
                       style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
                     )
                   },
-                  modifier = Modifier.defaultMinSize(minHeight = 40.dp)
+                  modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                 )
               }
               Spacer(modifier = Modifier.height(8.dp))
@@ -1453,7 +2019,7 @@ private fun BuildVoiceTranscriptionCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
               ) {
                 OutlinedButton(
-                  onClick = { onApplyToLyrics(state.text, selectedSectionTag, replaceExistingMode) },
+                  onClick = { onApplyToLyrics(draftText, selectedSectionTag, replaceExistingMode) },
                   shape = RoundedCornerShape(8.dp),
                   modifier = Modifier
                     .weight(1f)
@@ -1463,7 +2029,7 @@ private fun BuildVoiceTranscriptionCard(
                   Text("Insert to Lyrics", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = AmberGold)
                 }
                 OutlinedButton(
-                  onClick = { onApplyToStyle(state.text, replaceExistingMode) },
+                  onClick = { onApplyToStyle(draftText, replaceExistingMode) },
                   shape = RoundedCornerShape(8.dp),
                   modifier = Modifier
                     .weight(1f)

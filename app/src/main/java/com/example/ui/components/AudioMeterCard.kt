@@ -387,6 +387,63 @@ fun AudioMeterCard(
           softWrap = false
         )
       }
+
+      Spacer(modifier = Modifier.height(8.dp))
+
+      val has12BandFft = hasMeasuredAudio && analysis.isSpectralMeasured && analysis.measuredSpectrumBands.size == 12
+      Surface(
+        color = StudioBg,
+        shape = RoundedCornerShape(8.dp),
+        modifier = Modifier
+          .fillMaxWidth()
+          .border(0.5.dp, StudioBorder, RoundedCornerShape(8.dp))
+          .testTag("audio_meter_12band_strip")
+      ) {
+        Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Text(
+              text = "12-BAND FFT SPECTRUM",
+              style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
+              color = if (has12BandFft) StudioCyan else TextMuted
+            )
+            Text(
+              text = if (has12BandFft) "MEASURED" else "UNREAD",
+              style = MonospaceMetric.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
+              color = if (has12BandFft) StudioWinner else AmberGold
+            )
+          }
+          if (has12BandFft) {
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .height(26.dp),
+              horizontalArrangement = Arrangement.spacedBy(3.dp),
+              verticalAlignment = Alignment.Bottom
+            ) {
+              analysis.measuredSpectrumBands.forEach { mag ->
+                val clamped = mag.coerceIn(0.08f, 1f)
+                Box(
+                  modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(clamped)
+                    .clip(RoundedCornerShape(topStart = 2.dp, topEnd = 2.dp))
+                    .background(
+                      when {
+                        clamped >= 0.80f -> StudioMiss
+                        clamped >= 0.52f -> AmberGold
+                        else -> StudioCyan
+                      }
+                    )
+                )
+              }
+            }
+          }
+        }
+      }
     }
   }
 }

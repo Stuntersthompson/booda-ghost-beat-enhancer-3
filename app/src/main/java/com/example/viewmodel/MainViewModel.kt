@@ -26,7 +26,11 @@ import com.example.audio.AudioAnalyzer
 import com.example.audio.AudioRecorder
 import com.example.audio.BeatIntensityCalculator
 import com.example.audio.BeatMeterSnapshot
+import com.example.audio.LoopRegion
+import com.example.audio.PlaybackMath
 import com.example.audio.StudioAudioPlayer
+import com.example.audio.TapTempoState
+import com.example.audio.TapTempoTracker
 import com.example.data.db.AppDatabase
 import com.example.data.model.*
 import com.example.data.repository.FavoriteRepository
@@ -35,8 +39,10 @@ import com.example.data.repository.HistorySchemaValidationResult
 import com.example.data.repository.PromptBankRepository
 import com.example.data.repository.PromptHistoryRepository
 import com.example.data.repository.PromptTemplateRepository
+import com.example.data.repository.StudioBackupManager
 import com.example.data.repository.StudioPreferencesRepository
 import com.example.data.repository.TakeRepository
+import com.example.data.repository.UnifiedBackupValidationResult
 import com.google.firebase.FirebaseApp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -69,8 +75,21 @@ enum class StudioTab(val title: String) {
 enum class RandomizeScope(val label: String) {
   FULL("Full Studio"),
   DRUMS_AND_EXCLUDE("Drums & Exclude"),
-  SLIDERS_ONLY("Sliders Only")
+  SLIDERS_ONLY("Sliders Only"),
+  TWIST_CURRENT_LANE("Twist Current Lane")
 }
+
+data class RandomizeLockOptions(
+  val lockLane: Boolean = false,
+  val lockExclude: Boolean = false,
+  val lockSliders: Boolean = false,
+  val bpmAwareMatching: Boolean = true
+)
+
+data class WorkspaceCleanupStats(
+  val duplicateHistoryCount: Int,
+  val artistTaintedFieldsCount: Int
+)
 
 data class EnvironmentStatus(
   val isOnline: Boolean,
@@ -101,7 +120,7 @@ class MainViewModel(
   private var transcribeJob: Job? = null
   private var searchJob: Job? = null
 
-  // Synced Waveform Playback State
+  // Synced Waveform Playback & A-B Loop State
   val isPlayingAudio: StateFlow<Boolean> = audioPlayer.isPlaying
   val playbackProgress: StateFlow<Float> = audioPlayer.progress
   val playbackPositionMs: StateFlow<Long> = audioPlayer.positionMs
@@ -109,6 +128,14 @@ class MainViewModel(
   val hasPlayableAudio: StateFlow<Boolean> = audioPlayer.hasAudio
   val isLoopingAudio: StateFlow<Boolean> = audioPlayer.isLooping
   val isScrubbingAudio: StateFlow<Boolean> = audioPlayer.isScrubbing
+  val loopRegion: StateFlow<LoopRegion> = audioPlayer.loopRegion
+
+  private val _snapLoopToBeat = MutableStateFlow(false)
+  val snapLoopToBeat: StateFlow<Boolean> = _snapLoopToBeat.asStateFlow()
+
+  private val tapTempoTracker = TapTempoTracker()
+  private val _tapTempoState = MutableStateFlow(TapTempoState())
+  val tapTempoState: StateFlow<TapTempoState> = _tapTempoState.asStateFlow()
 
   // Studio Visualizer Preferences
   val visualizerSensitivity: StateFlow<Float> = preferencesRepo.visualizerSensitivity
@@ -138,6 +165,9 @@ class MainViewModel(
 
   private val _lastDeletedFavorite = MutableStateFlow<FavoritePromptEntity?>(null)
   val lastDeletedFavorite: StateFlow<FavoritePromptEntity?> = _lastDeletedFavorite.asStateFlow()
+
+  val favoriteStructureIds: StateFlow<Set<String>> = preferencesRepo.favoriteStructureIds
+  val favoriteStyleIds: StateFlow<Set<String>> = preferencesRepo.favoriteStyleIds
 
   // Style Generator Search & Filter State
   private val _curatedSearchQuery = MutableStateFlow("")
@@ -259,6 +289,21 @@ class MainViewModel(
 
   private val _complianceUndoSnapshot = MutableStateFlow<ComplianceSnapshot?>(null)
   val complianceUndoSnapshot: StateFlow<ComplianceSnapshot?> = _complianceUndoSnapshot.asStateFlow()
+
+  private val _modeSwitchUndoSnapshot = MutableStateFlow<ComplianceSnapshot?>(null)
+  val modeSwitchUndoSnapshot: StateFlow<ComplianceSnapshot?> = _modeSwitchUndoSnapshot.asStateFlow()
+
+  private val _randomizeUndoSnapshot = MutableStateFlow<ComplianceSnapshot?>(null)
+  val randomizeUndoSnapshot: StateFlow<ComplianceSnapshot?> = _randomizeUndoSnapshot.asStateFlow()
+
+  private val _randomizeLocks = MutableStateFlow(RandomizeLockOptions())
+  val randomizeLocks: StateFlow<RandomizeLockOptions> = _randomizeLocks.asStateFlow()
+
+  private val _blueprintUndoSnapshot = MutableStateFlow<ComplianceSnapshot?>(null)
+  val blueprintUndoSnapshot: StateFlow<ComplianceSnapshot?> = _blueprintUndoSnapshot.asStateFlow()
+
+  private val _structureUndoSnapshot = MutableStateFlow<ComplianceSnapshot?>(null)
+  val structureUndoSnapshot: StateFlow<ComplianceSnapshot?> = _structureUndoSnapshot.asStateFlow()
 
   // Library & Search Filters
   private val _libraryQuery = MutableStateFlow("")
@@ -384,6 +429,12 @@ class MainViewModel(
   }
 
   fun setJobType(job: JobType) {
+    if (job != _jobType.value) {
+      val modeLabel = if (job == JobType.PRESERVE) "Preserve (Extend)" else "Original (Create)"
+      _modeSwitchUndoSnapshot.value = currentComplianceSnapshot().copy(
+        fixSummary = "Switched to $modeLabel"
+      )
+    }
     _jobType.value = job
     savedStateHandle[KEY_JOB_TYPE] = job.value
     if (job == JobType.PRESERVE) {
@@ -402,6 +453,19 @@ class MainViewModel(
     _lyricsMap.value = bankRepo.buildV6LyricsMap(_activeLane.value, job)
     savedStateHandle[KEY_LYRICS_MAP] = _lyricsMap.value
     updateSimplePrompt()
+  }
+
+  fun undoModeSwitch(context: Context? = null) {
+    val prev = _modeSwitchUndoSnapshot.value ?: return
+    applyComplianceSnapshot(prev)
+    _modeSwitchUndoSnapshot.value = null
+    if (context != null) {
+      Toast.makeText(context, "Restored previous mode & prompts", Toast.LENGTH_SHORT).show()
+    }
+  }
+
+  fun dismissModeSwitchUndo() {
+    _modeSwitchUndoSnapshot.value = null
   }
 
   fun setLane(lane: String) {
@@ -520,6 +584,26 @@ class MainViewModel(
     }
   }
 
+  fun loadBuildToSimple(context: Context? = null) {
+    val combined = buildString {
+      val cleanStyle = _stylePrompt.value.trim()
+      if (cleanStyle.isNotEmpty()) {
+        append(cleanStyle)
+      }
+      val cleanLyrics = _lyricsMap.value.trim()
+      if (cleanLyrics.isNotEmpty()) {
+        if (isNotEmpty()) append("\n")
+        append(cleanLyrics)
+      }
+    }.take(SIMPLE_WORKING_LIMIT)
+    if (combined.isBlank()) return
+    _simplePrompt.value = combined
+    savedStateHandle[KEY_SIMPLE_PROMPT] = combined
+    if (context != null) {
+      Toast.makeText(context, "Synced current Build boxes into Simple Mode", Toast.LENGTH_SHORT).show()
+    }
+  }
+
   fun setVariety(v: Int) {
     val clamped = v.coerceIn(0, 100)
     _variety.value = clamped
@@ -555,36 +639,75 @@ class MainViewModel(
     }
   }
 
-  fun injectSlotTemplate(templateIndex: Int? = null, context: Context? = null) {
+  fun previewSlotInjection(
+    templateIndex: Int,
+    customDrumMove: String = "",
+    custom808Move: String = "",
+    customTexture: String = "",
+    customGenre: String = ""
+  ): String {
     val templates = bankRepo.slotTemplates
-    if (templates.isEmpty()) return
-    val pickedIdx = when {
-      templateIndex != null && templateIndex in templates.indices -> templateIndex
-      templates.size == 1 -> 0
-      else -> {
-        val next = (lastSlotTemplateIdx + 1) % templates.size
-        next
-      }
-    }
-    lastSlotTemplateIdx = pickedIdx
-    val tmpl = templates[pickedIdx]
-    val lane = _activeLane.value
-    val drums = bankRepo.laneDrums(lane)
+    if (templates.isEmpty()) return _stylePrompt.value
+    val safeIdx = templateIndex.coerceIn(0, templates.lastIndex)
+    val tmpl = templates[safeIdx]
+    val lane = customGenre.trim().ifBlank { _activeLane.value }
+    val drums = customDrumMove.trim().ifBlank { bankRepo.laneDrums(lane) }
     val exp = bankRepo.expansionLanes.find { it.name.equals(lane, ignoreCase = true) }
     val fw = bankRepo.frameworks[lane]
-    val move808 = exp?.bassProfile ?: when {
+    val default808 = exp?.bassProfile ?: when {
       lane.contains("drill", ignoreCase = true) -> "sliding 808 glides"
       lane.contains("boom", ignoreCase = true) || lane.contains("jazz", ignoreCase = true) -> "warm upright sub weight"
       else -> "tuned rolling 808 sub"
     }
-    val texture = exp?.styleHint ?: fw?.signature ?: "analog warmth texture"
+    val move808 = custom808Move.trim().ifBlank { default808 }
+    val defaultTexture = exp?.styleHint ?: fw?.signature ?: "analog warmth texture"
+    val texture = customTexture.trim().ifBlank { defaultTexture }
 
     val replaced = tmpl.text
       .replace("[DRUM MOVE]", drums)
       .replace("[808 MOVE]", move808)
       .replace("[TEXTURE]", texture)
       .replace("[GENRE]", lane)
-    _stylePrompt.value = SunoComplianceAuditor.stripArtistNames(replaced).take(STYLE_LIMIT)
+    return SunoComplianceAuditor.stripArtistNames(replaced).take(STYLE_LIMIT)
+  }
+
+  fun injectSlotTemplate(templateIndex: Int? = null, context: Context? = null) {
+    val templates = bankRepo.slotTemplates
+    if (templates.isEmpty()) return
+    val pickedIdx = when {
+      templateIndex != null && templateIndex in templates.indices -> templateIndex
+      templates.size == 1 -> 0
+      else -> (lastSlotTemplateIdx + 1) % templates.size
+    }
+    injectCustomSlotTemplate(
+      templateIndex = pickedIdx,
+      context = context
+    )
+  }
+
+  fun injectCustomSlotTemplate(
+    templateIndex: Int,
+    customDrumMove: String = "",
+    custom808Move: String = "",
+    customTexture: String = "",
+    customGenre: String = "",
+    appendToStyle: Boolean = false,
+    context: Context? = null
+  ) {
+    val templates = bankRepo.slotTemplates
+    if (templates.isEmpty()) return
+    val safeIdx = templateIndex.coerceIn(0, templates.lastIndex)
+    lastSlotTemplateIdx = safeIdx
+    val rendered = previewSlotInjection(safeIdx, customDrumMove, custom808Move, customTexture, customGenre)
+    val lane = customGenre.trim().ifBlank { _activeLane.value }
+
+    val nextPrompt = if (appendToStyle && _stylePrompt.value.isNotBlank()) {
+      val currentBody = _stylePrompt.value.trimEnd('.', ' ')
+      "$currentBody, $rendered"
+    } else {
+      rendered
+    }
+    _stylePrompt.value = SunoComplianceAuditor.stripArtistNames(nextPrompt).take(STYLE_LIMIT)
     if (_jobType.value == JobType.PRESERVE) ensureLockLineInStyle()
     _appliedTemplateId.value = null
     savedStateHandle[KEY_STYLE_PROMPT] = _stylePrompt.value
@@ -592,26 +715,56 @@ class MainViewModel(
     resetHandoffSteps()
     recordGeneratedPrompt(_stylePrompt.value, source = "Slot Inject", lane = lane)
     if (context != null) {
-      Toast.makeText(context, "Injected slot template #${pickedIdx + 1} ($lane)", Toast.LENGTH_SHORT).show()
+      Toast.makeText(context, "Injected slot template #${safeIdx + 1} ($lane)", Toast.LENGTH_SHORT).show()
+    }
+  }
+
+  fun setRandomizeLocks(locks: RandomizeLockOptions) {
+    _randomizeLocks.value = locks
+  }
+
+  fun undoLastRandomize(context: Context? = null) {
+    val prev = _randomizeUndoSnapshot.value ?: return
+    applyComplianceSnapshot(prev)
+    _randomizeUndoSnapshot.value = null
+    if (context != null) {
+      Toast.makeText(context, "Restored pre-randomize studio state", Toast.LENGTH_SHORT).show()
     }
   }
 
   fun randomizeAll(scope: RandomizeScope = RandomizeScope.FULL, context: Context? = null) {
+    _randomizeUndoSnapshot.value = currentComplianceSnapshot().copy(fixSummary = "Pre-Randomize Snapshot")
+    val locks = _randomizeLocks.value
     val lanePool = bankRepo.allLanes.ifEmpty { bankRepo.expansionLanes.map { it.name } }
-    val lane = if (scope == RandomizeScope.FULL && lanePool.size > 1) {
-      lanePool.filter { it != _activeLane.value }.random()
-    } else if (scope == RandomizeScope.FULL) {
-      lanePool.firstOrNull() ?: _activeLane.value
+    val measuredBpm = _audioAnalysis.value?.takeIf { it.isAudioMeasured }?.bpm
+    val matchedPool = if (locks.bpmAwareMatching && measuredBpm != null && measuredBpm > 0.0) {
+      bankRepo.rankLanesForBpm(measuredBpm, limit = 8).map { it.profile.lane }.ifEmpty { lanePool }
+    } else {
+      lanePool
+    }
+
+    val shouldChangeLane = scope == RandomizeScope.FULL && !locks.lockLane
+    val lane = if (shouldChangeLane && matchedPool.size > 1) {
+      matchedPool.filter { it != _activeLane.value }.random()
+    } else if (shouldChangeLane) {
+      matchedPool.firstOrNull() ?: _activeLane.value
     } else {
       _activeLane.value
     }
 
-    if (scope == RandomizeScope.FULL) {
+    if (shouldChangeLane) {
       _activeLane.value = lane
       savedStateHandle[KEY_LANE] = lane
     }
 
-    if (scope == RandomizeScope.FULL || scope == RandomizeScope.DRUMS_AND_EXCLUDE) {
+    if (scope == RandomizeScope.TWIST_CURRENT_LANE && bankRepo.slotTemplates.isNotEmpty()) {
+      val pickedIdx = Random.nextInt(bankRepo.slotTemplates.size)
+      lastSlotTemplateIdx = pickedIdx
+      val rendered = previewSlotInjection(pickedIdx)
+      _stylePrompt.value = SunoComplianceAuditor.stripArtistNames(rendered).take(STYLE_LIMIT)
+      if (_jobType.value == JobType.PRESERVE) ensureLockLineInStyle()
+      savedStateHandle[KEY_STYLE_PROMPT] = _stylePrompt.value
+    } else if (scope == RandomizeScope.FULL || scope == RandomizeScope.DRUMS_AND_EXCLUDE) {
       val drums = bankRepo.laneDrums(lane)
       val exp = bankRepo.expansionLanes.find { it.name.equals(lane, ignoreCase = true) }
       val sig = bankRepo.frameworks[lane]?.signature ?: exp?.styleHint ?: "crisp stereo punch"
@@ -622,7 +775,7 @@ class MainViewModel(
       }
       _stylePrompt.value = SunoComplianceAuditor.stripArtistNames(nextStyle).take(STYLE_LIMIT)
       savedStateHandle[KEY_STYLE_PROMPT] = _stylePrompt.value
-      if (bankRepo.excludeBanks.isNotEmpty()) {
+      if (!locks.lockExclude && bankRepo.excludeBanks.isNotEmpty()) {
         val nextExclude = bankRepo.excludeBanks
           .filter { it.text != _excludeText.value || bankRepo.excludeBanks.size == 1 }
           .random().text.take(EXCLUDE_LIMIT)
@@ -631,12 +784,12 @@ class MainViewModel(
       }
     }
 
-    if (scope == RandomizeScope.FULL) {
+    if (scope == RandomizeScope.FULL || scope == RandomizeScope.TWIST_CURRENT_LANE) {
       _lyricsMap.value = bankRepo.buildV6LyricsMap(lane, _jobType.value).take(LYRICS_LIMIT)
       savedStateHandle[KEY_LYRICS_MAP] = _lyricsMap.value
     }
 
-    if (scope == RandomizeScope.FULL || scope == RandomizeScope.SLIDERS_ONLY) {
+    if (!locks.lockSliders && (scope == RandomizeScope.FULL || scope == RandomizeScope.SLIDERS_ONLY)) {
       if (_jobType.value == JobType.PRESERVE) {
         setAudioInfluence(Random.nextInt(75, 86))
         setWeirdness(Random.nextInt(20, 31))
@@ -1313,6 +1466,69 @@ class MainViewModel(
     audioPlayer.toggleLoop()
   }
 
+  fun setLoopStartFraction(fraction: Float) {
+    val bpm = if (_snapLoopToBeat.value) _audioAnalysis.value?.takeIf { it.isAudioMeasured }?.bpm else null
+    val resolved = PlaybackMath.snapFractionToBeatGrid(fraction, playbackDurationMs.value, bpm)
+    audioPlayer.setLoopStartFraction(resolved)
+  }
+
+  fun setLoopEndFraction(fraction: Float) {
+    val bpm = if (_snapLoopToBeat.value) _audioAnalysis.value?.takeIf { it.isAudioMeasured }?.bpm else null
+    val resolved = PlaybackMath.snapFractionToBeatGrid(fraction, playbackDurationMs.value, bpm)
+    audioPlayer.setLoopEndFraction(resolved)
+  }
+
+  fun markLoopStartAtPlayhead(context: Context? = null) {
+    setLoopStartFraction(playbackProgress.value)
+    if (context != null) {
+      Toast.makeText(context, "Loop Start (A) pinned", Toast.LENGTH_SHORT).show()
+    }
+  }
+
+  fun markLoopEndAtPlayhead(context: Context? = null) {
+    setLoopEndFraction(playbackProgress.value.coerceAtLeast(audioPlayer.loopRegion.value.startFraction + PlaybackMath.MIN_LOOP_SPAN_FRACTION))
+    if (context != null) {
+      Toast.makeText(context, "Loop End (B) pinned", Toast.LENGTH_SHORT).show()
+    }
+  }
+
+  fun clearLoopRegion() {
+    audioPlayer.clearLoopRegion()
+  }
+
+  fun toggleSnapLoopToBeat() {
+    _snapLoopToBeat.value = !_snapLoopToBeat.value
+  }
+
+  fun recordTempoTap() {
+    _tapTempoState.value = tapTempoTracker.recordTap()
+  }
+
+  fun resetTapTempo() {
+    _tapTempoState.value = tapTempoTracker.reset()
+  }
+
+  fun applyTapTempoToStyle(multiplier: Double = 1.0, context: Context? = null) {
+    val measured = _tapTempoState.value.measuredBpm ?: return
+    val scaled = (measured * multiplier).coerceIn(40.0, 240.0).toInt()
+    val current = _stylePrompt.value.trim()
+    val bpmToken = "$scaled BPM"
+    val updated = if (Regex("""\b\d{2,3}\s*BPM\b""", RegexOption.IGNORE_CASE).containsMatchIn(current)) {
+      Regex("""\b\d{2,3}\s*BPM\b""", RegexOption.IGNORE_CASE).replace(current, bpmToken)
+    } else if (current.isBlank()) {
+      "${_activeLane.value} beat at $bpmToken"
+    } else {
+      "$current, $bpmToken"
+    }
+    val cleaned = SunoComplianceAuditor.stripArtistNames(updated).take(STYLE_LIMIT)
+    updateStylePrompt(cleaned)
+    if (_jobType.value == JobType.PRESERVE) ensureLockLineInStyle()
+    recordGeneratedPrompt(_stylePrompt.value, source = "Tap Tempo", lane = _activeLane.value, bpm = scaled)
+    if (context != null) {
+      Toast.makeText(context, "Applied $bpmToken to Build Style", Toast.LENGTH_SHORT).show()
+    }
+  }
+
   fun applyBpmMatchedLanePreset(lane: String, overrideBpm: Double? = null) {
     _activeLane.value = lane
     _appliedTemplateId.value = null
@@ -1651,6 +1867,142 @@ class MainViewModel(
     }
   }
 
+  fun applyUnifiedStylePrompt(
+    item: UnifiedStyleBankItem,
+    targetMode: JobType = _jobType.value,
+    context: Context? = null
+  ) {
+    val resolvedJob = if (item.isDualMode || item.isExpandedAddition) {
+      targetMode
+    } else {
+      when (item.trackNumber) {
+        2 -> JobType.PRESERVE
+        1 -> JobType.ORIGINAL
+        else -> targetMode
+      }
+    }
+    _jobType.value = resolvedJob
+    savedStateHandle[KEY_JOB_TYPE] = resolvedJob.value
+    _appliedTemplateId.value = null
+
+    if (item.subgenre.isNotBlank() && bankRepo.allLanes.contains(item.subgenre)) {
+      _activeLane.value = item.subgenre
+      savedStateHandle[KEY_LANE] = item.subgenre
+    }
+
+    val resolvedStyle = item.resolveForMode(resolvedJob).take(STYLE_LIMIT)
+    _stylePrompt.value = resolvedStyle
+    savedStateHandle[KEY_STYLE_PROMPT] = resolvedStyle
+
+    val nextLyrics = bankRepo.buildV6LyricsMap(_activeLane.value, resolvedJob).take(LYRICS_LIMIT)
+    _lyricsMap.value = nextLyrics
+    savedStateHandle[KEY_LYRICS_MAP] = nextLyrics
+
+    if (resolvedJob == JobType.PRESERVE) {
+      _variety.value = 0
+      savedStateHandle[KEY_VARIETY] = 0
+      _audioInfluence.value = if (_audioInfluence.value in 75..85) _audioInfluence.value else 80
+      savedStateHandle[KEY_AUDIO_INFLUENCE] = _audioInfluence.value
+    } else {
+      _audioInfluence.value = 0
+      savedStateHandle[KEY_AUDIO_INFLUENCE] = 0
+    }
+
+    updateSimplePrompt()
+    resetHandoffSteps()
+    persistAllCoreState()
+    recordGeneratedPrompt(
+      prompt = resolvedStyle,
+      source = if (item.isExpandedAddition) "Style Bank (41-Lane)" else "Style Bank",
+      lane = _activeLane.value,
+      jobType = resolvedJob,
+      bpm = _audioAnalysis.value?.takeIf { it.isAudioMeasured }?.bpm?.toInt()
+    )
+    setTab(StudioTab.BUILD)
+    if (context != null) {
+      val modeLabel = if (resolvedJob == JobType.PRESERVE) "Preserve" else "Original"
+      Toast.makeText(context, "Applied ${item.subgenre} ($modeLabel) to Build", Toast.LENGTH_SHORT).show()
+    }
+  }
+
+  fun applyStructureFromPicker(
+    structure: UnifiedStructureItem,
+    syncMode: Boolean = true,
+    context: Context? = null
+  ) {
+    val before = currentComplianceSnapshot().copy(
+      fixSummary = "Applied '${structure.title}' (${if (structure.mode == JobType.PRESERVE) "Preserve" else "Original"})"
+    )
+    _structureUndoSnapshot.value = before
+
+    if (syncMode && structure.mode != _jobType.value) {
+      _jobType.value = structure.mode
+      savedStateHandle[KEY_JOB_TYPE] = structure.mode.value
+      val adaptedStyle = ExpandedLibraryCatalog.adaptPromptForMode(_stylePrompt.value, structure.mode)
+      _stylePrompt.value = adaptedStyle
+      savedStateHandle[KEY_STYLE_PROMPT] = adaptedStyle
+      if (structure.mode == JobType.PRESERVE) {
+        _variety.value = 0
+        savedStateHandle[KEY_VARIETY] = 0
+        _audioInfluence.value = if (_audioInfluence.value in 75..85) _audioInfluence.value else 80
+        savedStateHandle[KEY_AUDIO_INFLUENCE] = _audioInfluence.value
+      } else {
+        _audioInfluence.value = 0
+        savedStateHandle[KEY_AUDIO_INFLUENCE] = 0
+      }
+    }
+
+    val safeLyrics = structure.text.trimEnd().let { raw ->
+      val ensured = if (raw.endsWith("[End]")) raw else "$raw\n[End]"
+      if (ensured.length <= LYRICS_LIMIT) ensured else ensured.take(LYRICS_LIMIT - 6).trimEnd() + "\n[End]"
+    }
+    _lyricsMap.value = safeLyrics
+    savedStateHandle[KEY_LYRICS_MAP] = safeLyrics
+    _appliedTemplateId.value = null
+
+    updateSimplePrompt()
+    resetHandoffSteps()
+    persistAllCoreState()
+    if (context != null) {
+      Toast.makeText(context, "Applied structure '${structure.title}'", Toast.LENGTH_SHORT).show()
+    }
+  }
+
+  fun undoStructureApplication(context: Context? = null) {
+    val prev = _structureUndoSnapshot.value ?: return
+    applyComplianceSnapshot(prev)
+    _structureUndoSnapshot.value = null
+    if (context != null) {
+      Toast.makeText(context, "Reverted structure change", Toast.LENGTH_SHORT).show()
+    }
+  }
+
+  fun dismissStructureUndo() {
+    _structureUndoSnapshot.value = null
+  }
+
+  fun toggleFavoriteStructure(id: String, context: Context? = null) {
+    val added = preferencesRepo.toggleFavoriteStructure(id)
+    if (context != null) {
+      Toast.makeText(
+        context,
+        if (added) "Pinned structure to favorites" else "Removed structure from favorites",
+        Toast.LENGTH_SHORT
+      ).show()
+    }
+  }
+
+  fun toggleFavoriteStyle(id: String, context: Context? = null) {
+    val added = preferencesRepo.toggleFavoriteStyle(id)
+    if (context != null) {
+      Toast.makeText(
+        context,
+        if (added) "Pinned style prompt to favorites" else "Removed style prompt from favorites",
+        Toast.LENGTH_SHORT
+      ).show()
+    }
+  }
+
   fun saveCurrentAsTemplate(
     title: String,
     category: String,
@@ -1690,6 +2042,22 @@ class MainViewModel(
     }
   }
 
+  fun updateTemplateMetadata(
+    id: Long,
+    title: String,
+    category: String,
+    bpmHint: String,
+    lane: String,
+    context: Context? = null
+  ) {
+    viewModelScope.launch(Dispatchers.IO) {
+      promptTemplateRepo.updateTemplateMetadata(id, title, category, bpmHint, lane)
+    }
+    if (context != null) {
+      Toast.makeText(context, "Updated preset metadata", Toast.LENGTH_SHORT).show()
+    }
+  }
+
   fun deletePromptTemplate(template: PromptTemplateEntity) {
     viewModelScope.launch(Dispatchers.IO) {
       promptTemplateRepo.deleteById(template.id)
@@ -1705,6 +2073,202 @@ class MainViewModel(
     }
     if (context != null) {
       Toast.makeText(context, "Restored starter Suno templates", Toast.LENGTH_SHORT).show()
+    }
+  }
+
+  fun applyCustomizedBlueprint(
+    blueprint: SunoEngineeringBlueprint,
+    draft: BlueprintCustomizationDraft,
+    context: Context? = null
+  ) {
+    val before = currentComplianceSnapshot().copy(
+      fixSummary = "Inserted '${blueprint.title}' (${draft.insertMode.label})"
+    )
+    _blueprintUndoSnapshot.value = before
+
+    val merge = SunoEngineeringBlueprintCatalog.applyToWorkspace(
+      blueprint = blueprint,
+      draft = draft,
+      currentStyle = _stylePrompt.value,
+      currentLyrics = _lyricsMap.value,
+      currentExclude = _excludeText.value,
+      currentVariety = _variety.value,
+      currentWeirdness = _weirdness.value,
+      currentStyleInfluence = _styleInfluence.value,
+      currentAudioInfluence = _audioInfluence.value
+    )
+
+    _jobType.value = merge.jobType
+    savedStateHandle[KEY_JOB_TYPE] = merge.jobType.value
+
+    if (draft.insertMode == BlueprintInsertMode.REPLACE && merge.activeLane.isNotBlank()) {
+      _activeLane.value = merge.activeLane
+      savedStateHandle[KEY_LANE] = merge.activeLane
+    }
+
+    _stylePrompt.value = merge.stylePrompt
+    savedStateHandle[KEY_STYLE_PROMPT] = merge.stylePrompt
+
+    _lyricsMap.value = merge.lyricsMap
+    savedStateHandle[KEY_LYRICS_MAP] = merge.lyricsMap
+
+    _excludeText.value = merge.excludeText
+    savedStateHandle[KEY_EXCLUDE_TEXT] = merge.excludeText
+
+    _variety.value = merge.variety
+    savedStateHandle[KEY_VARIETY] = merge.variety
+    _weirdness.value = merge.weirdness
+    savedStateHandle[KEY_WEIRDNESS] = merge.weirdness
+    _styleInfluence.value = merge.styleInfluence
+    savedStateHandle[KEY_STYLE_INFLUENCE] = merge.styleInfluence
+    _audioInfluence.value = merge.audioInfluence
+    savedStateHandle[KEY_AUDIO_INFLUENCE] = merge.audioInfluence
+
+    _appliedTemplateId.value = null
+    if (draft.destination == BlueprintDestination.SIMPLE) {
+      _simplePrompt.value = merge.simplePrompt
+      savedStateHandle[KEY_SIMPLE_PROMPT] = merge.simplePrompt
+      if (_currentTab.value != StudioTab.SIMPLE) {
+        setTab(StudioTab.SIMPLE)
+      }
+    } else {
+      updateSimplePrompt()
+      if (_currentTab.value != StudioTab.BUILD) {
+        setTab(StudioTab.BUILD)
+      }
+    }
+
+    resetHandoffSteps()
+    persistAllCoreState()
+    recordGeneratedPrompt(
+      prompt = merge.stylePrompt,
+      source = "Blueprint",
+      lane = if (draft.insertMode == BlueprintInsertMode.REPLACE) merge.activeLane else _activeLane.value,
+      jobType = merge.jobType,
+      bpm = draft.bpm
+    )
+    if (context != null) {
+      Toast.makeText(
+        context,
+        "Inserted '${blueprint.title}' (${draft.insertMode.label}) -> ${draft.destination.label}",
+        Toast.LENGTH_SHORT
+      ).show()
+    }
+  }
+
+  fun undoBlueprintInsertion(context: Context? = null) {
+    val prev = _blueprintUndoSnapshot.value ?: return
+    applyComplianceSnapshot(prev)
+    _blueprintUndoSnapshot.value = null
+    if (context != null) {
+      Toast.makeText(context, "Reverted blueprint insertion", Toast.LENGTH_SHORT).show()
+    }
+  }
+
+  fun dismissBlueprintUndo() {
+    _blueprintUndoSnapshot.value = null
+  }
+
+  fun saveCustomizedBlueprintAsTemplate(
+    blueprint: SunoEngineeringBlueprint,
+    draft: BlueprintCustomizationDraft,
+    customTitle: String = "",
+    context: Context? = null
+  ) {
+    val assembled = SunoEngineeringBlueprintCatalog.assemble(blueprint, draft)
+    val resolvedTitle = customTitle.trim().ifBlank { "${blueprint.title} (${draft.bpm} BPM)" }.take(60)
+    val resolvedCategory = when (blueprint.pack) {
+      BlueprintPack.PRESERVE_FLIPS -> "Preserve Flips"
+      BlueprintPack.BEEF_UP_808 -> "808 Beef-Up"
+      BlueprintPack.GOSPEL_SOUL -> "Gospel & Soul"
+      BlueprintPack.STRUCTURES -> "Structures"
+      BlueprintPack.ALL -> "Custom"
+    }
+    viewModelScope.launch(Dispatchers.IO) {
+      val savedId = promptTemplateRepo.saveTemplate(
+        title = resolvedTitle,
+        category = resolvedCategory,
+        lane = blueprint.lane,
+        jobType = draft.jobType,
+        bpmHint = "${draft.bpm} BPM · ${draft.keySignature}".take(24),
+        stylePrompt = assembled.stylePrompt,
+        lyricsMap = assembled.lyricsMap,
+        excludeText = assembled.excludeText,
+        variety = assembled.variety,
+        weirdness = assembled.weirdness,
+        styleInfluence = assembled.styleInfluence,
+        audioInfluence = assembled.audioInfluence,
+        isPinned = true
+      )
+      _appliedTemplateId.value = savedId
+    }
+    if (context != null) {
+      Toast.makeText(context, "Saved preset '$resolvedTitle' to Library Templates", Toast.LENGTH_SHORT).show()
+    }
+  }
+
+  fun computeWorkspaceCleanupStats(): WorkspaceCleanupStats {
+    val history = recentPromptHistory.value
+    val dupCount = (history.size - history.map { it.prompt.trim().lowercase() }.distinct().size).coerceAtLeast(0)
+    val styleArtist = SunoComplianceAuditor.findArtistNamesInStyle(_stylePrompt.value).isNotEmpty()
+    val simpleArtist = SunoComplianceAuditor.findArtistNamesInStyle(_simplePrompt.value).isNotEmpty()
+    return WorkspaceCleanupStats(
+      duplicateHistoryCount = dupCount,
+      artistTaintedFieldsCount = (if (styleArtist) 1 else 0) + (if (simpleArtist) 1 else 0)
+    )
+  }
+
+  fun performBatchWorkspaceCleanup(
+    dedupHistory: Boolean = true,
+    stripArtistNames: Boolean = true,
+    trimLongFields: Boolean = true,
+    context: Context? = null
+  ) {
+    viewModelScope.launch {
+      var actions = 0
+      if (stripArtistNames) {
+        val cleanedStyle = SunoComplianceAuditor.stripArtistNames(_stylePrompt.value)
+        if (cleanedStyle != _stylePrompt.value) {
+          _stylePrompt.value = cleanedStyle.take(STYLE_LIMIT)
+          if (_jobType.value == JobType.PRESERVE) ensureLockLineInStyle()
+          savedStateHandle[KEY_STYLE_PROMPT] = _stylePrompt.value
+          actions++
+        }
+        val cleanedSimple = SunoComplianceAuditor.stripArtistNames(_simplePrompt.value)
+        if (cleanedSimple != _simplePrompt.value) {
+          _simplePrompt.value = cleanedSimple.take(SIMPLE_WORKING_LIMIT)
+          savedStateHandle[KEY_SIMPLE_PROMPT] = _simplePrompt.value
+          actions++
+        }
+      }
+      if (trimLongFields) {
+        if (_stylePrompt.value.length > STYLE_LIMIT) {
+          _stylePrompt.value = _stylePrompt.value.take(STYLE_LIMIT)
+          actions++
+        }
+        if (_lyricsMap.value.length > LYRICS_LIMIT) {
+          _lyricsMap.value = _lyricsMap.value.take(LYRICS_LIMIT)
+          actions++
+        }
+        if (_excludeText.value.length > EXCLUDE_LIMIT) {
+          _excludeText.value = _excludeText.value.take(EXCLUDE_LIMIT)
+          actions++
+        }
+      }
+      if (dedupHistory) {
+        val current = historyRepo.getRecentSnapshot()
+        val seen = mutableSetOf<String>()
+        val dups = current.filter { !seen.add(it.prompt.trim().lowercase()) }
+        dups.forEach { historyRepo.deleteEntry(it.id) }
+        if (dups.isNotEmpty()) actions++
+      }
+      if (context != null) {
+        Toast.makeText(
+          context,
+          if (actions > 0) "Workspace cleaned ($actions update(s))" else "Workspace already clean!",
+          Toast.LENGTH_SHORT
+        ).show()
+      }
     }
   }
 
@@ -1945,6 +2509,166 @@ ${_lyricsMap.value}
         return@launch
       }
       importPromptHistoryFromJson(context, readResult.first, restoreSnapshot, mode)
+    }
+  }
+
+  suspend fun buildFullStudioBackupJson(): String = withContext(Dispatchers.IO) {
+    StudioBackupManager.exportFullStudioJson(
+      activeLane = _activeLane.value,
+      complianceSnapshot = currentComplianceSnapshot(),
+      templates = promptTemplateRepo.getAllTemplatesSnapshot(),
+      takes = takeRepo.getAllTakesSnapshot(),
+      history = historyRepo.getRecentSnapshot(),
+      favorites = favoriteRepo.getAllFavoritesSnapshot(),
+      laneMixStates = _laneLayerStates.value,
+      visualizerSensitivity = visualizerSensitivity.value,
+      peakHoldEnabled = peakHoldEnabled.value,
+      favoriteStructureIds = favoriteStructureIds.value,
+      favoriteStyleIds = favoriteStyleIds.value
+    )
+  }
+
+  fun copyFullStudioBackupToClipboard(context: Context) {
+    viewModelScope.launch {
+      val json = buildFullStudioBackupJson()
+      copyToClipboard(context, "Full Studio Backup JSON", json)
+    }
+  }
+
+  fun exportFullStudioBackupToUri(context: Context, uri: Uri) {
+    viewModelScope.launch {
+      val json = buildFullStudioBackupJson()
+      val err: String? = withContext(Dispatchers.IO) {
+        try {
+          val stream = context.contentResolver.openOutputStream(uri)
+          if (stream == null) "Unable to open destination file."
+          else {
+            stream.use { out ->
+              out.write(json.toByteArray(Charsets.UTF_8))
+              out.flush()
+            }
+            null
+          }
+        } catch (e: Exception) {
+          e.localizedMessage ?: "Failed writing studio backup."
+        }
+      }
+      Toast.makeText(
+        context,
+        err ?: "Saved Full Studio Backup (v2) JSON file",
+        if (err == null) Toast.LENGTH_SHORT else Toast.LENGTH_LONG
+      ).show()
+    }
+  }
+
+  fun validateFullStudioBackup(jsonStr: String): UnifiedBackupValidationResult {
+    return StudioBackupManager.validateBackup(jsonStr)
+  }
+
+  fun importFullStudioBackupJson(
+    context: Context,
+    jsonStr: String,
+    mode: HistoryImportMode = HistoryImportMode.MERGE,
+    restoreSnapshot: Boolean = true
+  ) {
+    viewModelScope.launch {
+      val validation = StudioBackupManager.validateBackup(jsonStr)
+      val payload = validation.payload
+      if (!validation.isValid || payload == null) {
+        Toast.makeText(context, validation.errorMessage ?: "Invalid studio backup JSON", Toast.LENGTH_LONG).show()
+        return@launch
+      }
+
+      val replaceExisting = mode == HistoryImportMode.REPLACE
+      withContext(Dispatchers.IO) {
+        if (payload.templates.isNotEmpty() || replaceExisting) {
+          promptTemplateRepo.restoreTemplates(payload.templates, replaceExisting)
+          if (replaceExisting && payload.templates.isEmpty()) {
+            promptTemplateRepo.ensureSeeded()
+          }
+        }
+        if (payload.takes.isNotEmpty() || (replaceExisting && payload.version >= 2)) {
+          takeRepo.restoreTakes(payload.takes, replaceExisting)
+        }
+        if (payload.favorites.isNotEmpty() || (replaceExisting && payload.version >= 2)) {
+          favoriteRepo.restoreFavorites(payload.favorites, replaceExisting)
+        }
+        if (payload.history.isNotEmpty() || replaceExisting) {
+          val histJson = historyRepo.exportHistoryJson(payload.history, null)
+          if (payload.history.isNotEmpty()) {
+            historyRepo.importHistoryJson(histJson, mode = mode)
+          } else if (replaceExisting) {
+            historyRepo.clearHistory()
+          }
+        }
+      }
+
+      if (payload.laneMix.isNotEmpty()) {
+        val byName = payload.laneMix.associateBy { it.laneName }
+        _laneLayerStates.value = _laneLayerStates.value.map { cur ->
+          val m = byName[cur.laneName]
+          if (m != null) cur.copy(isMuted = m.isMuted, isSoloed = m.isSoloed, level = m.level, layerTag = m.layerTag)
+          else cur
+        }
+      }
+
+      payload.preferences?.let { pref ->
+        setVisualizerSensitivity(pref.visualizerSensitivity)
+        setPeakHoldEnabled(pref.peakHoldEnabled)
+      }
+
+      if (payload.favoriteStructureIds.isNotEmpty() || replaceExisting) {
+        val nextStructFavs = if (replaceExisting) payload.favoriteStructureIds else (favoriteStructureIds.value + payload.favoriteStructureIds)
+        preferencesRepo.setFavoriteStructures(nextStructFavs)
+      }
+      if (payload.favoriteStyleIds.isNotEmpty() || replaceExisting) {
+        val nextStyleFavs = if (replaceExisting) payload.favoriteStyleIds else (favoriteStyleIds.value + payload.favoriteStyleIds)
+        preferencesRepo.setFavoriteStyles(nextStyleFavs)
+      }
+
+      if (restoreSnapshot && payload.complianceSnapshot != null) {
+        payload.activeLane?.takeIf { bankRepo.allLanes.contains(it) }?.let { lane ->
+          _activeLane.value = lane
+          savedStateHandle[KEY_LANE] = lane
+        }
+        applyComplianceSnapshot(payload.complianceSnapshot)
+      }
+
+      val summary = listOfNotNull(
+        if (payload.templates.isNotEmpty()) "${payload.templates.size} templates" else null,
+        if (payload.takes.isNotEmpty()) "${payload.takes.size} takes" else null,
+        if (payload.history.isNotEmpty()) "${payload.history.size} history" else null,
+        if (payload.favorites.isNotEmpty()) "${payload.favorites.size} favorites" else null,
+        if (payload.laneMix.isNotEmpty()) "${payload.laneMix.size} lanes" else null
+      ).joinToString(", ").ifBlank { "Studio settings" }
+      val verb = if (replaceExisting) "Restored" else "Merged"
+      Toast.makeText(context, "$verb (${payload.formatLabel}): $summary", Toast.LENGTH_LONG).show()
+    }
+  }
+
+  fun importFullStudioBackupFromUri(
+    context: Context,
+    uri: Uri,
+    mode: HistoryImportMode = HistoryImportMode.MERGE,
+    restoreSnapshot: Boolean = true
+  ) {
+    viewModelScope.launch {
+      val readResult = withContext(Dispatchers.IO) {
+        try {
+          context.contentResolver.openInputStream(uri)?.use { stream ->
+            val maxBytes = 4 * 1024 * 1024
+            val bytes = stream.readNBytes(maxBytes)
+            Pair(String(bytes, Charsets.UTF_8), null as String?)
+          } ?: Pair("", "Unable to read selected backup file.")
+        } catch (e: Exception) {
+          Pair("", e.localizedMessage ?: "Failed to open backup file.")
+        }
+      }
+      if (readResult.second != null) {
+        Toast.makeText(context, readResult.second, Toast.LENGTH_LONG).show()
+        return@launch
+      }
+      importFullStudioBackupJson(context, readResult.first, mode, restoreSnapshot)
     }
   }
 

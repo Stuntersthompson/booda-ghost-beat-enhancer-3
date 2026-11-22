@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.outlined.PushPin
@@ -63,7 +64,8 @@ fun PromptTemplateCard(
   onTogglePin: () -> Unit,
   onDelete: () -> Unit,
   modifier: Modifier = Modifier,
-  onDuplicate: (() -> Unit)? = null
+  onDuplicate: (() -> Unit)? = null,
+  onEdit: (() -> Unit)? = null
 ) {
   val isPreserve = JobType.fromString(template.jobType) == JobType.PRESERVE
 
@@ -144,6 +146,21 @@ fun PromptTemplateCard(
               tint = if (template.isPinned) AmberGold else TextSecondary,
               modifier = Modifier.size(18.dp)
             )
+          }
+          if (onEdit != null) {
+            IconButton(
+              onClick = onEdit,
+              modifier = Modifier
+                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                .testTag("template_edit_${template.id}")
+            ) {
+              Icon(
+                imageVector = Icons.Default.Edit,
+                contentDescription = "Edit metadata for template ${template.title}",
+                tint = AmberGold,
+                modifier = Modifier.size(17.dp)
+              )
+            }
           }
           if (onDuplicate != null) {
             IconButton(

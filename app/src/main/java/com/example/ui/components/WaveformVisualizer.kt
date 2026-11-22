@@ -257,6 +257,11 @@ fun RealtimeWaveformVisualizer(
   currentRmsDb: Float = -60f,
   bpm: Double? = null,
   durationSec: Double = 0.0,
+  loopStartFraction: Float = 0f,
+  loopEndFraction: Float = 1f,
+  isLoopRegionEnabled: Boolean = false,
+  onLoopStartChanged: ((Float) -> Unit)? = null,
+  onLoopEndChanged: ((Float) -> Unit)? = null,
   modifier: Modifier = Modifier
 ) {
   var visualizerStyle by rememberSaveable { mutableStateOf(WaveformStyle.MIRRORED_GLOW) }
@@ -415,6 +420,11 @@ fun RealtimeWaveformVisualizer(
         enabled = !isLiveRecording && onSeek != null && playheadProgressProvider != null && playbackDurationMs > 0L,
         accentColor = AmberGold,
         compact = false,
+        loopStartFraction = loopStartFraction,
+        loopEndFraction = loopEndFraction,
+        isLoopRegionEnabled = isLoopRegionEnabled,
+        onLoopStartChanged = onLoopStartChanged,
+        onLoopEndChanged = onLoopEndChanged,
         inspectionXState = inspectPositionXState,
         modifier = Modifier
           .fillMaxWidth()
@@ -837,6 +847,11 @@ fun CompactWaveformMeter(
   onScrubEnd: ((Float) -> Unit)? = null,
   activeLane: String = "",
   beatResetKey: Any? = null,
+  loopStartFraction: Float = 0f,
+  loopEndFraction: Float = 1f,
+  isLoopRegionEnabled: Boolean = false,
+  onLoopStartChanged: ((Float) -> Unit)? = null,
+  onLoopEndChanged: ((Float) -> Unit)? = null,
   modifier: Modifier = Modifier
 ) {
   val peakTracker = remember { PeakHoldTracker(MAX_WAVEFORM_BARS) }
@@ -871,6 +886,11 @@ fun CompactWaveformMeter(
     enabled = onSeek != null && playheadProgressProvider != null && playbackDurationMs > 0L,
     accentColor = AmberGold,
     compact = true,
+    loopStartFraction = loopStartFraction,
+    loopEndFraction = loopEndFraction,
+    isLoopRegionEnabled = isLoopRegionEnabled,
+    onLoopStartChanged = onLoopStartChanged,
+    onLoopEndChanged = onLoopEndChanged,
     modifier = modifier
       .fillMaxWidth()
       .height(44.dp)
@@ -1059,8 +1079,9 @@ fun CompactWaveformMeter(
 }
 
 /**
- * Accessible Transport Bar synced with waveform playback & scrubbing.
+ * Accessible Transport Bar synced with waveform playback, scrubbing, and A-B loop region controls.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun WaveformTransportBar(
   isPlaying: Boolean,
@@ -1072,6 +1093,15 @@ fun WaveformTransportBar(
   onStop: () -> Unit,
   onToggleLoop: () -> Unit,
   onSeekFraction: (Float) -> Unit,
+  isLoopRegionEnabled: Boolean = false,
+  loopStartFraction: Float = 0f,
+  loopEndFraction: Float = 1f,
+  isBeatSnapEnabled: Boolean = false,
+  hasMeasuredBpm: Boolean = false,
+  onMarkLoopA: (() -> Unit)? = null,
+  onMarkLoopB: (() -> Unit)? = null,
+  onClearLoop: (() -> Unit)? = null,
+  onToggleBeatSnap: (() -> Unit)? = null,
   modifier: Modifier = Modifier
 ) {
   Surface(
@@ -1167,6 +1197,87 @@ fun WaveformTransportBar(
           }
           .testTag("transport_scrub_slider")
       )
+
+      if (onMarkLoopA != null && onMarkLoopB != null) {
+        FlowRow(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+          OutlinedButton(
+            onClick = onMarkLoopA,
+            shape = RoundedCornerShape(8.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+            modifier = Modifier
+              .defaultMinSize(minHeight = 48.dp)
+              .testTag("action_set_loop_a")
+          ) {
+            Text(
+              text = if (isLoopRegionEnabled) {
+                "Set A (${PlaybackMath.formatDurationMmSs((loopStartFraction * durationMs).toLong())})"
+              } else {
+                "Set A"
+              },
+              style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+              color = StudioCyan
+            )
+          }
+
+          OutlinedButton(
+            onClick = onMarkLoopB,
+            shape = RoundedCornerShape(8.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+            modifier = Modifier
+              .defaultMinSize(minHeight = 48.dp)
+              .testTag("action_set_loop_b")
+          ) {
+            Text(
+              text = if (isLoopRegionEnabled) {
+                "Set B (${PlaybackMath.formatDurationMmSs((loopEndFraction * durationMs).toLong())})"
+              } else {
+                "Set B"
+              },
+              style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+              color = AmberGold
+            )
+          }
+
+          if (onClearLoop != null) {
+            OutlinedButton(
+              onClick = onClearLoop,
+              enabled = isLoopRegionEnabled,
+              shape = RoundedCornerShape(8.dp),
+              contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+              modifier = Modifier
+                .defaultMinSize(minHeight = 48.dp)
+                .testTag("action_clear_loop_ab")
+            ) {
+              Text(
+                text = "Clear Loop",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (isLoopRegionEnabled) TextPrimary else TextMuted
+              )
+            }
+          }
+
+          if (onToggleBeatSnap != null) {
+            FilterChip(
+              selected = isBeatSnapEnabled && hasMeasuredBpm,
+              enabled = hasMeasuredBpm,
+              onClick = onToggleBeatSnap,
+              label = {
+                Text(
+                  text = if (hasMeasuredBpm) "Beat Snap" else "Beat Snap (Unread BPM)",
+                  style = MaterialTheme.typography.labelSmall
+                )
+              },
+              modifier = Modifier
+                .defaultMinSize(minHeight = 48.dp)
+                .testTag("action_toggle_beat_snap")
+            )
+          }
+        }
+      }
     }
   }
 }

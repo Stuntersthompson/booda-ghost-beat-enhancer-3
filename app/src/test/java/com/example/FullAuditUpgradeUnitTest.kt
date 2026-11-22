@@ -2,14 +2,21 @@ package com.example
 
 import com.example.audio.AudioAnalysisResult
 import com.example.audio.BeatIntensityCalculator
+import com.example.data.model.BlueprintCustomizationDraft
+import com.example.data.model.BlueprintDestination
+import com.example.data.model.BlueprintInsertMode
+import com.example.data.model.BlueprintPack
 import com.example.data.model.ComplianceRuleId
 import com.example.data.model.ComplianceSnapshot
 import com.example.data.model.EXCLUDE_LIMIT
+import com.example.data.model.ExpandedLibraryCatalog
 import com.example.data.model.JobType
 import com.example.data.model.LOCK_LINE
 import com.example.data.model.LYRICS_LIMIT
 import com.example.data.model.STYLE_LIMIT
+import com.example.data.model.StructureArchetype
 import com.example.data.model.SunoComplianceAuditor
+import com.example.data.model.SunoEngineeringBlueprintCatalog
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -177,5 +184,129 @@ class FullAuditUpgradeUnitTest {
     assertEquals(ComplianceRuleId.entries.size, report.checks.size)
     assertEquals(5, report.passedCount)
     assertTrue(report.allPassed)
+  }
+
+  @Test
+  fun expanded_structures_cover_both_modes_and_archetypes_with_zero_lyrics_and_end_tag() {
+    val expanded = ExpandedLibraryCatalog.EXPANDED_STRUCTURES
+    assertEquals("Should provide 16 expanded song structures", 16, expanded.size)
+    assertEquals(8, expanded.count { it.mode == JobType.PRESERVE })
+    assertEquals(8, expanded.count { it.mode == JobType.ORIGINAL })
+
+    val expectedArchetypes = listOf(
+      StructureArchetype.DROPS,
+      StructureArchetype.CHOPS,
+      StructureArchetype.MINIMAL,
+      StructureArchetype.EXTENDED_ARCS
+    )
+    expectedArchetypes.forEach { arch ->
+      assertEquals(2, expanded.count { it.mode == JobType.PRESERVE && it.archetype == arch })
+      assertEquals(2, expanded.count { it.mode == JobType.ORIGINAL && it.archetype == arch })
+    }
+
+    val lyricMarkers = listOf("[Chorus:", "insert lyrics", "la la", "yeah yeah", "placeholder")
+    expanded.forEach { item ->
+      assertTrue("${item.id} exceeds 5000 chars", item.chars <= LYRICS_LIMIT)
+      assertTrue("${item.id} must end with [End]", item.endsWithEndTag)
+      assertTrue("${item.id} must contain [Instrumental]", item.text.contains("[Instrumental]"))
+      // Every non-empty line must be either a [Tag] or parenthetical (directive)
+      item.text.lines().map { it.trim() }.filter { it.isNotEmpty() }.forEach { line ->
+        assertTrue(
+          "${item.id} has non-tag/directive line: '$line'",
+          line.startsWith("[") || line.startsWith("(")
+        )
+      }
+      lyricMarkers.forEach { bad ->
+        assertFalse("${item.id} should not contain '$bad'", item.text.contains(bad, ignoreCase = true))
+      }
+    }
+  }
+
+  @Test
+  fun expanded_style_bank_prompts_cover_41_lanes_dual_mode_within_1000_chars_and_zero_artists() {
+    val expandedStyles = ExpandedLibraryCatalog.EXPANDED_STYLE_PROMPTS
+    assertEquals("82 dual-mode prompts across 41 lanes", 82, expandedStyles.size)
+    val distinctLanes = expandedStyles.map { it.subgenre }.distinct()
+    assertEquals("All 41 studio lanes must be covered", 41, distinctLanes.size)
+
+    expandedStyles.forEach { entry ->
+      assertTrue(entry.isDualMode)
+      assertTrue(entry.isExpandedAddition)
+      assertTrue("${entry.id} original exceeds 1000c", entry.originalText.length <= STYLE_LIMIT)
+      assertTrue("${entry.id} preserve exceeds 1000c", entry.preserveText.length <= STYLE_LIMIT)
+      assertTrue(
+        "${entry.id} preserve must contain exact LOCK_LINE",
+        entry.preserveText.startsWith(LOCK_LINE)
+      )
+      assertTrue(
+        "${entry.id} original has artist names",
+        SunoComplianceAuditor.findArtistNamesInStyle(entry.originalText).isEmpty()
+      )
+      assertTrue(
+        "${entry.id} preserve has artist names",
+        SunoComplianceAuditor.findArtistNamesInStyle(entry.preserveText).isEmpty()
+      )
+      assertTrue(
+        "${entry.id} original triggered negative directive check",
+        SunoComplianceAuditor.findNegativeTermsInStyle(entry.originalText).isEmpty()
+      )
+      assertTrue(
+        "${entry.id} preserve triggered negative directive check",
+        SunoComplianceAuditor.findNegativeTermsInStyle(entry.preserveText).isEmpty()
+      )
+    }
+  }
+
+  @Test
+  fun suno_engineering_blueprints_12_entries_obey_all_suno_rules_and_insert_modes() {
+    val all = SunoEngineeringBlueprintCatalog.ALL_BLUEPRINTS
+    assertEquals(12, all.size)
+    assertEquals(3, all.count { it.pack == BlueprintPack.PRESERVE_FLIPS })
+    assertEquals(3, all.count { it.pack == BlueprintPack.BEEF_UP_808 })
+    assertEquals(3, all.count { it.pack == BlueprintPack.GOSPEL_SOUL })
+    assertEquals(3, all.count { it.pack == BlueprintPack.STRUCTURES })
+
+    all.forEach { bp ->
+      val draftPreserve = SunoEngineeringBlueprintCatalog.defaultDraftFor(bp, measuredBpm = 128, measuredKey = "F minor")
+        .copy(jobType = JobType.PRESERVE)
+      val assembledP = SunoEngineeringBlueprintCatalog.assemble(bp, draftPreserve)
+      assertTrue(assembledP.stylePrompt.contains(LOCK_LINE))
+      assertTrue(assembledP.stylePrompt.length <= STYLE_LIMIT)
+      assertTrue(assembledP.lyricsMap.length <= LYRICS_LIMIT)
+      assertTrue(assembledP.excludeText.length <= EXCLUDE_LIMIT)
+      assertTrue(assembledP.lyricsMap.trimEnd().endsWith("[End]"))
+      assertTrue(assembledP.auditReport.allPassed)
+      assertTrue(assembledP.auditReport.noArtistNames)
+
+      val draftOriginal = draftPreserve.copy(jobType = JobType.ORIGINAL)
+      val assembledO = SunoEngineeringBlueprintCatalog.assemble(bp, draftOriginal)
+      assertFalse(assembledO.stylePrompt.contains(LOCK_LINE))
+      assertTrue(assembledO.stylePrompt.length <= STYLE_LIMIT)
+      assertTrue(assembledO.auditReport.allPassed)
+    }
+
+    val targetBp = all.first()
+    val structOnlyDraft = BlueprintCustomizationDraft(
+      blueprintId = targetBp.id,
+      jobType = JobType.ORIGINAL,
+      bpm = 96,
+      keySignature = "A minor",
+      selectedTokensByGroup = emptyMap(),
+      insertMode = BlueprintInsertMode.STRUCTURE_ONLY,
+      destination = BlueprintDestination.BUILD
+    )
+    val mergedStruct = SunoEngineeringBlueprintCatalog.applyToWorkspace(
+      blueprint = targetBp,
+      draft = structOnlyDraft,
+      currentStyle = "Kept custom trap sound",
+      currentLyrics = "[Intro]\n[End]",
+      currentExclude = "muddy mids",
+      currentVariety = 5,
+      currentWeirdness = 30,
+      currentStyleInfluence = 75,
+      currentAudioInfluence = 0
+    )
+    assertEquals("Kept custom trap sound", mergedStruct.stylePrompt)
+    assertTrue(mergedStruct.lyricsMap.trimEnd().endsWith("[End]"))
   }
 }

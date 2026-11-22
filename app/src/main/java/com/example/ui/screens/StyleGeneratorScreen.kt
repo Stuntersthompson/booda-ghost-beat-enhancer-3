@@ -55,13 +55,17 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun StyleGeneratorScreen(viewModel: MainViewModel) {
+fun StyleGeneratorScreen(
+  viewModel: MainViewModel,
+  onOpenFullBackup: () -> Unit = {}
+) {
   val context = LocalContext.current
   val coroutineScope = rememberCoroutineScope()
   val snackbarHostState = remember { SnackbarHostState() }
 
   val jobType by viewModel.jobType.collectAsStateWithLifecycle()
   val activeLane by viewModel.activeLane.collectAsStateWithLifecycle()
+  val activeStylePrompt by viewModel.stylePrompt.collectAsStateWithLifecycle()
   val bpm by viewModel.audioAnalysis.collectAsStateWithLifecycle()
   val favoriteIds by viewModel.favoriteIds.collectAsStateWithLifecycle()
   val curatedCategory by viewModel.curatedCategory.collectAsStateWithLifecycle()
@@ -817,6 +821,8 @@ fun StyleGeneratorScreen(viewModel: MainViewModel) {
                 viewModel.importPromptHistoryFromJson(context, json, restoreSnapshot = restore, mode = mode)
               },
               onSaveAsTemplate = { entry -> viewModel.saveHistoryEntryAsTemplate(entry, context) },
+              onOpenFullBackup = onOpenFullBackup,
+              currentBuildStyle = activeStylePrompt,
               validateSchema = viewModel::validateHistoryBackupSchema
             )
           }
@@ -892,6 +898,8 @@ fun StyleGeneratorScreen(viewModel: MainViewModel) {
               viewModel.importPromptHistoryFromJson(context, json, restoreSnapshot = restore, mode = mode)
             },
             onSaveAsTemplate = { entry -> viewModel.saveHistoryEntryAsTemplate(entry, context) },
+            onOpenFullBackup = onOpenFullBackup,
+            currentBuildStyle = activeStylePrompt,
             validateSchema = viewModel::validateHistoryBackupSchema
           )
         }

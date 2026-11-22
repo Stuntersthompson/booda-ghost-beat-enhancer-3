@@ -27,6 +27,16 @@ class StudioPreferencesRepository(context: Context) {
   )
   val peakHoldEnabled: StateFlow<Boolean> = _peakHoldEnabled.asStateFlow()
 
+  private val _favoriteStructureIds = MutableStateFlow(
+    prefs.getStringSet(KEY_FAVORITE_STRUCTURE_IDS, emptySet())?.toSet() ?: emptySet()
+  )
+  val favoriteStructureIds: StateFlow<Set<String>> = _favoriteStructureIds.asStateFlow()
+
+  private val _favoriteStyleIds = MutableStateFlow(
+    prefs.getStringSet(KEY_FAVORITE_STYLE_IDS, emptySet())?.toSet() ?: emptySet()
+  )
+  val favoriteStyleIds: StateFlow<Set<String>> = _favoriteStyleIds.asStateFlow()
+
   fun setVisualizerSensitivity(multiplier: Float) {
     val clamped = multiplier.coerceIn(MIN_SENSITIVITY, MAX_SENSITIVITY)
     _visualizerSensitivity.value = clamped
@@ -42,10 +52,52 @@ class StudioPreferencesRepository(context: Context) {
     prefs.edit().putBoolean(KEY_PEAK_HOLD_ENABLED, enabled).apply()
   }
 
+  fun toggleFavoriteStructure(id: String): Boolean {
+    val current = _favoriteStructureIds.value.toMutableSet()
+    val added = if (current.contains(id)) {
+      current.remove(id)
+      false
+    } else {
+      current.add(id)
+      true
+    }
+    _favoriteStructureIds.value = current
+    prefs.edit().putStringSet(KEY_FAVORITE_STRUCTURE_IDS, current).apply()
+    return added
+  }
+
+  fun setFavoriteStructures(ids: Set<String>) {
+    val copy = ids.toSet()
+    _favoriteStructureIds.value = copy
+    prefs.edit().putStringSet(KEY_FAVORITE_STRUCTURE_IDS, copy).apply()
+  }
+
+  fun toggleFavoriteStyle(id: String): Boolean {
+    val current = _favoriteStyleIds.value.toMutableSet()
+    val added = if (current.contains(id)) {
+      current.remove(id)
+      false
+    } else {
+      current.add(id)
+      true
+    }
+    _favoriteStyleIds.value = current
+    prefs.edit().putStringSet(KEY_FAVORITE_STYLE_IDS, current).apply()
+    return added
+  }
+
+  fun setFavoriteStyles(ids: Set<String>) {
+    val copy = ids.toSet()
+    _favoriteStyleIds.value = copy
+    prefs.edit().putStringSet(KEY_FAVORITE_STYLE_IDS, copy).apply()
+  }
+
   companion object {
     const val PREFS_NAME = "booda_studio_preferences"
     const val KEY_VISUALIZER_SENSITIVITY = "visualizer_sensitivity"
     const val KEY_PEAK_HOLD_ENABLED = "peak_hold_enabled"
+    const val KEY_FAVORITE_STRUCTURE_IDS = "favorite_structure_ids"
+    const val KEY_FAVORITE_STYLE_IDS = "favorite_style_ids"
     const val MIN_SENSITIVITY = 0.25f
     const val MAX_SENSITIVITY = 4.0f
     const val SENSITIVITY_STEP = 0.05f

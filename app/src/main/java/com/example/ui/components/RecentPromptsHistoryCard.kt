@@ -14,6 +14,8 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.CompareArrows
+import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
@@ -69,12 +71,15 @@ fun RecentPromptsHistoryCard(
   onImportBackupFile: ((mode: HistoryImportMode, restoreSnapshot: Boolean) -> Unit)? = null,
   onImportBackupJson: ((jsonStr: String, mode: HistoryImportMode, restoreSnapshot: Boolean) -> Unit)? = null,
   onSaveAsTemplate: ((PromptHistoryEntity) -> Unit)? = null,
+  onOpenFullBackup: (() -> Unit)? = null,
+  currentBuildStyle: String = "",
   validateSchema: (String) -> HistorySchemaValidationResult = PromptHistoryRepository::validateSchema
 ) {
   val context = LocalContext.current
   var expanded by rememberSaveable { mutableStateOf(defaultExpanded) }
   var showClearDialog by rememberSaveable { mutableStateOf(false) }
   var showBackupSheet by rememberSaveable { mutableStateOf(false) }
+  var compareEntry by remember { mutableStateOf<PromptHistoryEntity?>(null) }
   var includeSnapshotInExport by rememberSaveable { mutableStateOf(true) }
   var importMode by rememberSaveable { mutableStateOf(HistoryImportMode.MERGE) }
   var restoreSnapshotToggle by rememberSaveable { mutableStateOf(true) }
@@ -286,7 +291,7 @@ fun RecentPromptsHistoryCard(
 
             Spacer(modifier = Modifier.height(6.dp))
 
-            val sources = listOf("All", "Analyze", "Builder", "Slot Inject", "Randomize", "Send")
+            val sources = listOf("All", "Analyze", "Builder", "Blueprint", "Slot Inject", "Randomize", "Send")
             LazyRow(
               horizontalArrangement = Arrangement.spacedBy(6.dp),
               modifier = Modifier.fillMaxWidth()
@@ -303,7 +308,7 @@ fun RecentPromptsHistoryCard(
                       softWrap = false
                     )
                   },
-                  modifier = Modifier.defaultMinSize(minHeight = 40.dp),
+                  modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                   colors = FilterChipDefaults.filterChipColors(
                     selectedContainerColor = StudioCyan.copy(alpha = 0.2f),
                     selectedLabelColor = StudioCyan,
@@ -360,6 +365,7 @@ fun RecentPromptsHistoryCard(
                     onRecall = { onRecallVariation(entry) },
                     onCopy = { onCopyPrompt(entry) },
                     onDelete = { onDeleteEntry(entry.id) },
+                    onCompare = if (currentBuildStyle.isNotBlank()) { { compareEntry = entry } } else null,
                     onSaveAsTemplate = onSaveAsTemplate?.let { handler -> { handler(entry) } }
                   )
                 }
@@ -453,6 +459,29 @@ fun RecentPromptsHistoryCard(
         }
 
         HorizontalDivider(color = StudioBorder)
+
+        if (onOpenFullBackup != null) {
+          OutlinedButton(
+            onClick = {
+              showBackupSheet = false
+              onOpenFullBackup()
+            },
+            shape = RoundedCornerShape(8.dp),
+            modifier = Modifier
+              .fillMaxWidth()
+              .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+              .testTag("action_open_unified_backup_from_history")
+          ) {
+            Icon(Icons.Default.Backup, contentDescription = null, tint = AmberGold, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+              text = "Open Full Studio Backup (v2)",
+              color = AmberGold,
+              style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+            )
+          }
+          HorizontalDivider(color = StudioBorder)
+        }
 
         // Section 1: Export JSON
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -805,6 +834,51 @@ fun RecentPromptsHistoryCard(
       }
     }
   }
+
+  compareEntry?.let { entry ->
+    AlertDialog(
+      onDismissRequest = { compareEntry = null },
+      containerColor = StudioCardElevated,
+      title = {
+        Text("Compare Variation vs Build Style", color = AmberGold, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
+      },
+      text = {
+        Column(
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+          modifier = Modifier.verticalScroll(rememberScrollState()).testTag("history_compare_dialog")
+        ) {
+          Text("VARIATION (${entry.source} · ${entry.lane})", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = StudioCyan)
+          Surface(color = StudioBg, shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
+            Text(entry.prompt, style = MonospacePrompt.copy(fontSize = 11.5.sp), color = TextPrimary, modifier = Modifier.padding(10.dp))
+          }
+          Text("ACTIVE BUILD STYLE", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = AmberGold)
+          Surface(color = StudioBg, shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
+            Text(currentBuildStyle, style = MonospacePrompt.copy(fontSize = 11.5.sp), color = TextSecondary, modifier = Modifier.padding(10.dp))
+          }
+        }
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            onRecallVariation(entry)
+            compareEntry = null
+          },
+          colors = ButtonDefaults.buttonColors(containerColor = AmberGold),
+          modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+        ) {
+          Text("Load Variation", color = Color.Black, fontWeight = FontWeight.Bold)
+        }
+      },
+      dismissButton = {
+        TextButton(
+          onClick = { compareEntry = null },
+          modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+        ) {
+          Text("Close", color = TextSecondary)
+        }
+      }
+    )
+  }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -814,6 +888,7 @@ private fun RecentHistoryVariationCard(
   onRecall: () -> Unit,
   onCopy: () -> Unit,
   onDelete: () -> Unit,
+  onCompare: (() -> Unit)? = null,
   onSaveAsTemplate: (() -> Unit)? = null
 ) {
   var isCopiedAnimation by remember { mutableStateOf(false) }
@@ -877,6 +952,21 @@ private fun RecentHistoryVariationCard(
         }
 
         Row(verticalAlignment = Alignment.CenterVertically) {
+          if (onCompare != null) {
+            IconButton(
+              onClick = onCompare,
+              modifier = Modifier
+                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                .testTag("action_compare_history_${entry.id}")
+            ) {
+              Icon(
+                imageVector = Icons.AutoMirrored.Filled.CompareArrows,
+                contentDescription = "Compare variation with current Build style",
+                tint = TextSecondary,
+                modifier = Modifier.size(16.dp)
+              )
+            }
+          }
           if (onSaveAsTemplate != null) {
             IconButton(
               onClick = onSaveAsTemplate,

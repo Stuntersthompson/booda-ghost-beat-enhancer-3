@@ -34,7 +34,9 @@ import com.example.viewmodel.MainViewModel
 @Composable
 fun StudioSettingsDrawerSheet(
   viewModel: MainViewModel,
-  onClose: () -> Unit
+  onClose: () -> Unit,
+  onOpenTools: () -> Unit = {},
+  onOpenFullBackup: () -> Unit = {}
 ) {
   val sensitivityState = viewModel.visualizerSensitivity.collectAsStateWithLifecycle()
   val peakHoldState = viewModel.peakHoldEnabled.collectAsStateWithLifecycle()
@@ -358,6 +360,47 @@ fun StudioSettingsDrawerSheet(
           )
           SettingInfoRow(title = "Lane Palette", value = activeLane)
           SettingInfoRow(title = "Draw Pipeline", value = "Zero-Alloc · 60 FPS")
+        }
+      }
+
+      Spacer(modifier = Modifier.height(14.dp))
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+      ) {
+        OutlinedButton(
+          onClick = {
+            onClose()
+            onOpenTools()
+          },
+          shape = RoundedCornerShape(10.dp),
+          border = BorderStroke(1.dp, StudioCyan.copy(alpha = 0.6f)),
+          modifier = Modifier
+            .weight(1f)
+            .defaultMinSize(minHeight = 48.dp)
+            .testTag("drawer_action_tools")
+        ) {
+          Icon(Icons.Default.Handyman, contentDescription = null, tint = StudioCyan, modifier = Modifier.size(16.dp))
+          Spacer(modifier = Modifier.width(6.dp))
+          Text("Tools", color = StudioCyan)
+        }
+
+        Button(
+          onClick = {
+            onClose()
+            onOpenFullBackup()
+          },
+          colors = ButtonDefaults.buttonColors(containerColor = AmberGold),
+          shape = RoundedCornerShape(10.dp),
+          modifier = Modifier
+            .weight(1f)
+            .defaultMinSize(minHeight = 48.dp)
+            .testTag("drawer_action_full_backup")
+        ) {
+          Icon(Icons.Default.Backup, contentDescription = null, tint = Color.Black, modifier = Modifier.size(16.dp))
+          Spacer(modifier = Modifier.width(6.dp))
+          Text("Backup v2", color = Color.Black, fontWeight = FontWeight.Bold)
         }
       }
     }

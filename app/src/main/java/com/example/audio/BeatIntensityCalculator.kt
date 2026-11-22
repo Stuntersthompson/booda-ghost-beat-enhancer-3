@@ -42,6 +42,7 @@ data class BeatMeterSnapshot(
 object BeatIntensityCalculator {
 
   private const val BAND_COUNT = 12
+  val SPECTRUM_BAND_LABELS = BeatMeterSnapshot.DEFAULT_BAND_LABELS
   private val sectionTagRegex = Regex("""\[[^\]]+]""")
   private val wordSplitRegex = Regex("""[\s,;]+""")
 

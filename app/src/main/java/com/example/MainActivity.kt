@@ -3,10 +3,11 @@ package com.example
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -24,6 +25,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -32,11 +34,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ai.configureAppCheck
+import com.example.data.repository.HistoryImportMode
 import com.example.ui.components.GlobalConnectivityBanner
 import com.example.ui.components.StudioBottomBar
 import com.example.ui.components.StudioNavigationRail
 import com.example.ui.components.StudioSettingsDrawerSheet
+import com.example.ui.components.StudioToolsSheet
 import com.example.ui.components.StudioTopBar
+import com.example.ui.components.UnifiedBackupSheet
+import com.example.ui.components.WorkspacesOverflowSheet
 import com.example.ui.screens.*
 import com.example.ui.theme.*
 import com.example.viewmodel.MainViewModel
@@ -61,6 +67,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun MainAppContent(viewModel: MainViewModel) {
+  val context = LocalContext.current
   val currentTab by viewModel.currentTab.collectAsStateWithLifecycle()
   val activeLane by viewModel.activeLane.collectAsStateWithLifecycle()
   val jobType by viewModel.jobType.collectAsStateWithLifecycle()
@@ -68,20 +75,38 @@ fun MainAppContent(viewModel: MainViewModel) {
   val connectivityState by viewModel.connectivityState.collectAsStateWithLifecycle()
 
   var showLaneDialog by rememberSaveable { mutableStateOf(false) }
+  var showOverflowSheet by rememberSaveable { mutableStateOf(false) }
+  var showToolsSheet by rememberSaveable { mutableStateOf(false) }
+  var showUnifiedBackupSheet by rememberSaveable { mutableStateOf(false) }
 
-  // DrawerState uses rememberSaveable internally so open/closed state survives rotation & recreation
+  val exportFullBackupLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.CreateDocument("application/json")
+  ) { uri ->
+    if (uri != null) {
+      viewModel.exportFullStudioBackupToUri(context, uri)
+    }
+  }
+
+  val importFullBackupLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.OpenDocument()
+  ) { uri ->
+    if (uri != null) {
+      viewModel.importFullStudioBackupFromUri(context, uri, mode = HistoryImportMode.MERGE, restoreSnapshot = true)
+    }
+  }
+
   val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
   val coroutineScope = rememberCoroutineScope()
 
-  // Close the navigation drawer or lane picker dialog on system Back press
   BackHandler(enabled = drawerState.isOpen) {
     coroutineScope.launch {
       drawerState.close()
     }
   }
-  BackHandler(enabled = showLaneDialog) {
-    showLaneDialog = false
-  }
+  BackHandler(enabled = showLaneDialog) { showLaneDialog = false }
+  BackHandler(enabled = showOverflowSheet) { showOverflowSheet = false }
+  BackHandler(enabled = showToolsSheet) { showToolsSheet = false }
+  BackHandler(enabled = showUnifiedBackupSheet) { showUnifiedBackupSheet = false }
 
   ModalNavigationDrawer(
     drawerState = drawerState,
@@ -92,7 +117,9 @@ fun MainAppContent(viewModel: MainViewModel) {
         viewModel = viewModel,
         onClose = {
           coroutineScope.launch { drawerState.close() }
-        }
+        },
+        onOpenTools = { showToolsSheet = true },
+        onOpenFullBackup = { showUnifiedBackupSheet = true }
       )
     }
   ) {
@@ -109,6 +136,7 @@ fun MainAppContent(viewModel: MainViewModel) {
             jobType = jobType,
             onJobTypeChanged = { viewModel.setJobType(it) },
             onLaneClick = { showLaneDialog = true },
+            onToolsClick = { showToolsSheet = true },
             onSettingsClick = {
               coroutineScope.launch { drawerState.open() }
             }
@@ -118,7 +146,8 @@ fun MainAppContent(viewModel: MainViewModel) {
           if (!useNavRail) {
             StudioBottomBar(
               currentTab = currentTab,
-              onTabSelected = { viewModel.setTab(it) }
+              onTabSelected = { viewModel.setTab(it) },
+              onOpenMoreSheet = { showOverflowSheet = true }
             )
           }
         }
@@ -192,12 +221,12 @@ fun MainAppContent(viewModel: MainViewModel) {
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
               when (currentTab) {
                 StudioTab.ANALYZE -> AnalyzeScreen(viewModel)
-                StudioTab.STYLES -> StyleGeneratorScreen(viewModel)
-                StudioTab.LIBRARY -> LibraryScreen(viewModel)
+                StudioTab.STYLES -> StyleGeneratorScreen(viewModel, onOpenFullBackup = { showUnifiedBackupSheet = true })
+                StudioTab.LIBRARY -> LibraryScreen(viewModel, onOpenFullBackup = { showUnifiedBackupSheet = true })
                 StudioTab.BUILD -> BuildScreen(viewModel)
                 StudioTab.SIMPLE -> SimpleScreen(viewModel)
                 StudioTab.LANES -> LanesScreen(viewModel)
-                StudioTab.TAKES -> TakesScreen(viewModel)
+                StudioTab.TAKES -> TakesScreen(viewModel, onOpenFullBackup = { showUnifiedBackupSheet = true })
                 StudioTab.ADVISOR -> AdvisorScreen(viewModel)
               }
             }
@@ -207,7 +236,40 @@ fun MainAppContent(viewModel: MainViewModel) {
     }
   }
 
-  // Quick Lane Picker Dialog
+  if (showOverflowSheet) {
+    WorkspacesOverflowSheet(
+      currentTab = currentTab,
+      onSelectTab = { viewModel.setTab(it) },
+      onOpenTools = { showToolsSheet = true },
+      onOpenFullBackup = { showUnifiedBackupSheet = true },
+      onOpenPreferences = {
+        coroutineScope.launch { drawerState.open() }
+      },
+      onDismiss = { showOverflowSheet = false }
+    )
+  }
+
+  if (showToolsSheet) {
+    StudioToolsSheet(
+      viewModel = viewModel,
+      onOpenFullBackup = { showUnifiedBackupSheet = true },
+      onDismiss = { showToolsSheet = false }
+    )
+  }
+
+  if (showUnifiedBackupSheet) {
+    UnifiedBackupSheet(
+      viewModel = viewModel,
+      onLaunchExportFile = {
+        exportFullBackupLauncher.launch("booda_studio_backup_v2.json")
+      },
+      onLaunchImportFile = {
+        importFullBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+      },
+      onDismiss = { showUnifiedBackupSheet = false }
+    )
+  }
+
   if (showLaneDialog) {
     Dialog(onDismissRequest = { showLaneDialog = false }) {
       Surface(

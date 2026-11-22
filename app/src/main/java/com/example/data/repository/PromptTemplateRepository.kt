@@ -84,6 +84,47 @@ class PromptTemplateRepository(private val dao: PromptTemplateDao) {
     dao.setPinned(id, pinned)
   }
 
+  suspend fun updateTemplateMetadata(
+    id: Long,
+    title: String,
+    category: String,
+    bpmHint: String,
+    lane: String
+  ) {
+    val existing = dao.getAllTemplatesOnce().firstOrNull { it.id == id } ?: return
+    val updated = existing.copy(
+      title = title.trim().ifEmpty { existing.title }.take(60),
+      category = category.trim().ifEmpty { "Custom" }.take(40),
+      bpmHint = bpmHint.trim().take(24),
+      lane = lane.trim().ifEmpty { existing.lane }.take(60)
+    )
+    dao.updateTemplate(updated)
+  }
+
+  suspend fun getAllTemplatesSnapshot(): List<PromptTemplateEntity> {
+    return dao.getAllTemplatesOnce()
+  }
+
+  suspend fun restoreTemplates(templates: List<PromptTemplateEntity>, replaceExisting: Boolean): Int {
+    if (replaceExisting) {
+      dao.clearAllTemplates()
+    }
+    var count = 0
+    templates.forEach { tpl ->
+      if (!replaceExisting) {
+        val dup = dao.findByTitleAndCategory(tpl.title, tpl.category)
+        if (dup != null) {
+          dao.updateTemplate(tpl.copy(id = dup.id))
+          count++
+          return@forEach
+        }
+      }
+      dao.insertTemplate(tpl.copy(id = 0))
+      count++
+    }
+    return count
+  }
+
   suspend fun deleteById(id: Long) {
     dao.deleteById(id)
   }

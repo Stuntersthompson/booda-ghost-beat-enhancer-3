@@ -46,18 +46,27 @@ import com.example.viewmodel.MainViewModel
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun TakesScreen(viewModel: MainViewModel) {
+fun TakesScreen(
+  viewModel: MainViewModel,
+  onOpenFullBackup: () -> Unit = {}
+) {
   val context = LocalContext.current
   val takesList by viewModel.takesList.collectAsStateWithLifecycle()
   val filterResult by viewModel.takeFilterResult.collectAsStateWithLifecycle()
 
   val analytics = remember(takesList) { TakeAnalytics.summarize(takesList) }
 
+  var takesQuery by rememberSaveable { mutableStateOf("") }
+  var filterLane by rememberSaveable { mutableStateOf("ALL") }
   var compareTakeAId by rememberSaveable { mutableStateOf<Long?>(null) }
   var compareTakeBId by rememberSaveable { mutableStateOf<Long?>(null) }
   var showCompareCard by rememberSaveable { mutableStateOf(false) }
   var showImportModal by rememberSaveable { mutableStateOf(false) }
   var importJsonInput by rememberSaveable { mutableStateOf("") }
+
+  val laneOptions = remember(takesList) {
+    listOf("ALL") + takesList.map { it.lane }.filter { it.isNotBlank() }.distinct().sorted()
+  }
 
   val takeA = remember(takesList, compareTakeAId) {
     takesList.find { it.id == compareTakeAId } ?: takesList.getOrNull(0)
@@ -72,9 +81,19 @@ fun TakesScreen(viewModel: MainViewModel) {
     } else null
   }
 
-  val filteredTakes = remember(takesList, filterResult) {
-    if (filterResult == "ALL") takesList
-    else takesList.filter { it.result.equals(filterResult, ignoreCase = true) }
+  val filteredTakes = remember(takesList, filterResult, filterLane, takesQuery) {
+    val q = takesQuery.trim().lowercase()
+    takesList.filter { take ->
+      val matchesStatus = filterResult == "ALL" || take.result.equals(filterResult, ignoreCase = true)
+      val matchesLane = filterLane == "ALL" || take.lane.equals(filterLane, ignoreCase = true)
+      val matchesQuery = q.isEmpty() ||
+        take.name.lowercase().contains(q) ||
+        take.beatTitle.lowercase().contains(q) ||
+        take.lane.lowercase().contains(q) ||
+        take.style.lowercase().contains(q) ||
+        take.nextChange.lowercase().contains(q)
+      matchesStatus && matchesLane && matchesQuery
+    }
   }
 
   val headerAndAnalyticsBlock: @Composable () -> Unit = {
@@ -98,17 +117,17 @@ fun TakesScreen(viewModel: MainViewModel) {
 
   val exportImportCompareBlock: @Composable () -> Unit = {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-      Row(
+      FlowRow(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
       ) {
         OutlinedButton(
           onClick = { viewModel.exportTakes(context, asJson = false) },
           colors = ButtonDefaults.outlinedButtonColors(contentColor = AmberGold),
           shape = RoundedCornerShape(8.dp),
-          contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+          contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
           modifier = Modifier
-            .weight(1f)
             .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
             .semantics { contentDescription = "Export takes logbook as plain text" }
             .testTag("action_export_takes_text")
@@ -122,9 +141,8 @@ fun TakesScreen(viewModel: MainViewModel) {
           onClick = { viewModel.exportTakes(context, asJson = true) },
           colors = ButtonDefaults.outlinedButtonColors(contentColor = StudioCyan),
           shape = RoundedCornerShape(8.dp),
-          contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+          contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
           modifier = Modifier
-            .weight(1f)
             .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
             .semantics { contentDescription = "Export takes logbook as JSON" }
             .testTag("action_export_takes_json")
@@ -138,9 +156,8 @@ fun TakesScreen(viewModel: MainViewModel) {
           onClick = { showImportModal = true },
           colors = ButtonDefaults.buttonColors(containerColor = StudioCardElevated),
           shape = RoundedCornerShape(8.dp),
-          contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+          contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
           modifier = Modifier
-            .weight(0.9f)
             .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
             .semantics { contentDescription = "Import takes JSON into logbook" }
             .testTag("action_import_takes")
@@ -148,6 +165,21 @@ fun TakesScreen(viewModel: MainViewModel) {
           Icon(Icons.Default.FileDownload, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(14.dp))
           Spacer(modifier = Modifier.width(4.dp))
           Text("Import", style = MaterialTheme.typography.labelSmall, color = TextPrimary)
+        }
+
+        OutlinedButton(
+          onClick = onOpenFullBackup,
+          colors = ButtonDefaults.outlinedButtonColors(contentColor = StudioWinner),
+          shape = RoundedCornerShape(8.dp),
+          contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+          modifier = Modifier
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .semantics { contentDescription = "Open Full Studio Backup v2" }
+            .testTag("takes_action_full_backup")
+        ) {
+          Icon(Icons.Default.Backup, contentDescription = null, tint = StudioWinner, modifier = Modifier.size(14.dp))
+          Spacer(modifier = Modifier.width(4.dp))
+          Text("Backup v2", style = MaterialTheme.typography.labelSmall, color = StudioWinner)
         }
       }
 
@@ -190,34 +222,81 @@ fun TakesScreen(viewModel: MainViewModel) {
   }
 
   val filterChipsBlock: @Composable () -> Unit = {
-    val filterOptions = listOf("ALL", "WINNER", "PENDING", "MISS")
-    Row(
-      modifier = Modifier.fillMaxWidth(),
-      horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-      filterOptions.forEach { opt ->
-        val isSelected = opt == filterResult
-        Surface(
-          color = if (isSelected) AmberGold else StudioCardElevated,
-          shape = RoundedCornerShape(14.dp),
-          modifier = Modifier
-            .weight(1f)
-            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .semantics {
-              role = Role.Button
-              selected = isSelected
-              contentDescription = "Filter takes by $opt"
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+      OutlinedTextField(
+        value = takesQuery,
+        onValueChange = { takesQuery = it },
+        placeholder = { Text("Search takes by title, beat, lane, style, note...", color = TextMuted) },
+        leadingIcon = { Icon(Icons.Default.Search, contentDescription = "Search takes", tint = TextSecondary) },
+        trailingIcon = {
+          if (takesQuery.isNotEmpty()) {
+            IconButton(
+              onClick = { takesQuery = "" },
+              modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            ) {
+              Icon(Icons.Default.Close, contentDescription = "Clear take search", tint = TextSecondary)
             }
-            .clickable { viewModel.setTakeFilterResult(opt) }
-            .border(0.5.dp, StudioBorder, RoundedCornerShape(14.dp))
-            .testTag("filter_take_$opt")
+          }
+        },
+        singleLine = true,
+        shape = RoundedCornerShape(10.dp),
+        colors = OutlinedTextFieldDefaults.colors(
+          focusedContainerColor = StudioCard,
+          unfocusedContainerColor = StudioCard,
+          focusedBorderColor = StudioCyan,
+          unfocusedBorderColor = StudioBorder
+        ),
+        modifier = Modifier
+          .fillMaxWidth()
+          .testTag("input_takes_search")
+      )
+
+      val filterOptions = listOf("ALL", "WINNER", "PENDING", "MISS")
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+      ) {
+        filterOptions.forEach { opt ->
+          val isSelected = opt == filterResult
+          Surface(
+            color = if (isSelected) AmberGold else StudioCardElevated,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+              .weight(1f)
+              .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+              .clip(RoundedCornerShape(14.dp))
+              .semantics {
+                role = Role.Button
+                selected = isSelected
+                contentDescription = "Filter takes by $opt"
+              }
+              .clickable { viewModel.setTakeFilterResult(opt) }
+              .border(0.5.dp, StudioBorder, RoundedCornerShape(14.dp))
+              .testTag("filter_take_$opt")
+          ) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 10.dp)) {
+              Text(
+                text = opt,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = if (isSelected) Color.Black else TextPrimary
+              )
+            }
+          }
+        }
+      }
+
+      if (laneOptions.size > 1) {
+        LazyRow(
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          modifier = Modifier.fillMaxWidth()
         ) {
-          Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 10.dp)) {
-            Text(
-              text = opt,
-              style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-              color = if (isSelected) Color.Black else TextPrimary
+          items(laneOptions) { laneOpt ->
+            val isSel = filterLane == laneOpt
+            FilterChip(
+              selected = isSel,
+              onClick = { filterLane = laneOpt },
+              label = { Text(if (laneOpt == "ALL") "All Lanes" else laneOpt, style = MaterialTheme.typography.labelSmall) },
+              modifier = Modifier.defaultMinSize(minHeight = 48.dp)
             )
           }
         }
@@ -744,18 +823,16 @@ private fun TakeItemCard(
             overflow = TextOverflow.Ellipsis
           )
           Text("· ${take.jobType.uppercase()}", style = MaterialTheme.typography.labelSmall, color = TextMuted)
-          if (take.bpm > 0) {
-            Surface(
-              color = StudioCardElevated,
-              shape = RoundedCornerShape(4.dp)
-            ) {
-              Text(
-                text = "${take.bpm.toInt()} BPM",
-                style = MonospaceMetric.copy(fontSize = 9.sp),
-                color = StudioCyan,
-                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-              )
-            }
+          Surface(
+            color = StudioCardElevated,
+            shape = RoundedCornerShape(4.dp)
+          ) {
+            Text(
+              text = if (take.bpm > 0) "${take.bpm.toInt()} BPM" else "BPM: Unread",
+              style = MonospaceMetric.copy(fontSize = 9.sp),
+              color = if (take.bpm > 0) StudioCyan else TextMuted,
+              modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+            )
           }
         }
       }

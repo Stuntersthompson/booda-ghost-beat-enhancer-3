@@ -45,6 +45,7 @@ import com.example.data.model.LOCK_LINE
 import com.example.data.model.SunoComplianceAuditor
 import com.example.ui.theme.*
 import com.example.viewmodel.MainViewModel
+import com.example.viewmodel.StudioTab
 
 @Composable
 fun AdvisorScreen(viewModel: MainViewModel) {
@@ -112,7 +113,8 @@ fun AdvisorScreen(viewModel: MainViewModel) {
               onAutoFixRule = { ruleId -> viewModel.autoFixComplianceRule(ruleId, context) },
               onAutoFixAll = { viewModel.autoFixAllCompliance(context) },
               onUndoFix = { viewModel.undoLastComplianceFix(context) },
-              onDismissUndo = { viewModel.dismissComplianceUndo() }
+              onDismissUndo = { viewModel.dismissComplianceUndo() },
+              onOpenBuild = { viewModel.setTab(StudioTab.BUILD) }
             )
           }
           item {
@@ -172,7 +174,8 @@ fun AdvisorScreen(viewModel: MainViewModel) {
             onAutoFixRule = { ruleId -> viewModel.autoFixComplianceRule(ruleId, context) },
             onAutoFixAll = { viewModel.autoFixAllCompliance(context) },
             onUndoFix = { viewModel.undoLastComplianceFix(context) },
-            onDismissUndo = { viewModel.dismissComplianceUndo() }
+            onDismissUndo = { viewModel.dismissComplianceUndo() },
+            onOpenBuild = { viewModel.setTab(StudioTab.BUILD) }
           )
         }
         item {
@@ -546,7 +549,8 @@ private fun LiveAuditReportCard(
   onAutoFixRule: (ComplianceRuleId) -> Unit,
   onAutoFixAll: () -> Unit,
   onUndoFix: () -> Unit,
-  onDismissUndo: () -> Unit
+  onDismissUndo: () -> Unit,
+  onOpenBuild: () -> Unit
 ) {
   Surface(
     color = StudioCard,
@@ -674,27 +678,29 @@ private fun LiveAuditReportCard(
       report.checks.forEach { check ->
         AuditCheckItem(
           check = check,
-          onAutoFix = { onAutoFixRule(check.id) }
+          onAutoFix = { onAutoFixRule(check.id) },
+          onOpenBuild = onOpenBuild
         )
       }
     }
   }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AuditCheckItem(
   check: ComplianceCheckResult,
-  onAutoFix: () -> Unit
+  onAutoFix: () -> Unit,
+  onOpenBuild: () -> Unit
 ) {
-  Row(
+  Column(
     modifier = Modifier
       .fillMaxWidth()
-      .padding(vertical = 5.dp),
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.SpaceBetween
+      .padding(vertical = 6.dp),
+    verticalArrangement = Arrangement.spacedBy(6.dp)
   ) {
     Row(
-      modifier = Modifier.weight(1f),
+      modifier = Modifier.fillMaxWidth(),
       verticalAlignment = Alignment.Top
     ) {
       Icon(
@@ -706,7 +712,7 @@ private fun AuditCheckItem(
           .size(16.dp)
       )
       Spacer(modifier = Modifier.width(8.dp))
-      Column {
+      Column(modifier = Modifier.weight(1f)) {
         Text(
           text = check.label,
           style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
@@ -720,25 +726,48 @@ private fun AuditCheckItem(
       }
     }
 
-    if (!check.passed && check.fixLabel != null) {
-      Spacer(modifier = Modifier.width(8.dp))
-      OutlinedButton(
-        onClick = onAutoFix,
-        colors = ButtonDefaults.outlinedButtonColors(contentColor = AmberGold),
-        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-        shape = RoundedCornerShape(8.dp),
-        modifier = Modifier
-          .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-          .semantics { contentDescription = "Auto-fix ${check.label}: ${check.fixLabel}" }
-          .testTag("action_autofix_${check.id.name.lowercase()}")
+    if (!check.passed) {
+      FlowRow(
+        modifier = Modifier.fillMaxWidth().padding(start = 24.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
       ) {
-        Icon(Icons.Default.AutoFixHigh, contentDescription = null, tint = AmberGold, modifier = Modifier.size(14.dp))
-        Spacer(modifier = Modifier.width(4.dp))
-        Text(
-          text = check.fixLabel,
-          style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-          color = AmberGold
-        )
+        if (check.fixLabel != null) {
+          OutlinedButton(
+            onClick = onAutoFix,
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = AmberGold),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+            shape = RoundedCornerShape(8.dp),
+            modifier = Modifier
+              .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+              .semantics { contentDescription = "Auto-fix ${check.label}: ${check.fixLabel}" }
+              .testTag("action_autofix_${check.id.name.lowercase()}")
+          ) {
+            Icon(Icons.Default.AutoFixHigh, contentDescription = null, tint = AmberGold, modifier = Modifier.size(14.dp))
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+              text = check.fixLabel,
+              style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+              color = AmberGold
+            )
+          }
+        }
+        OutlinedButton(
+          onClick = onOpenBuild,
+          colors = ButtonDefaults.outlinedButtonColors(contentColor = StudioCyan),
+          contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+          shape = RoundedCornerShape(8.dp),
+          modifier = Modifier
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .semantics { contentDescription = "Fix ${check.label} directly in Build screen" }
+            .testTag("action_advisor_open_build_${check.id.name.lowercase()}")
+        ) {
+          Text(
+            text = "Open in Build",
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+            color = StudioCyan
+          )
+        }
       }
     }
   }

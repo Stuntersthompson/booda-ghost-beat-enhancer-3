@@ -18,10 +18,18 @@ import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
+data class LoopRegion(
+  val startFraction: Float = 0f,
+  val endFraction: Float = 1f,
+  val enabled: Boolean = false
+)
+
 /**
- * Pure playback progress, formatting, and seek calculation helpers (JVM-testable).
+ * Pure playback progress, formatting, A-B loop region, and seek calculation helpers (JVM-testable).
  */
 object PlaybackMath {
+  const val MIN_LOOP_SPAN_FRACTION = 0.03f
+
   fun clampFraction(fraction: Float): Float {
     if (fraction.isNaN() || fraction.isInfinite()) return 0f
     return fraction.coerceIn(0f, 1f)
@@ -44,10 +52,83 @@ object PlaybackMath {
     return (clamped * (totalSamples - 1)).roundToInt().coerceIn(0, totalSamples - 1)
   }
 
+  fun normalizeLoopRegion(
+    startFraction: Float,
+    endFraction: Float,
+    enabled: Boolean = true,
+    minSpanFraction: Float = MIN_LOOP_SPAN_FRACTION
+  ): LoopRegion {
+    val safeSpan = minSpanFraction.coerceIn(0.01f, 0.5f)
+    var start = clampFraction(startFraction)
+    var end = clampFraction(endFraction)
+    if (start > end) {
+      val tmp = start
+      start = end
+      end = tmp
+    }
+    if ((end - start) < safeSpan) {
+      if (start + safeSpan <= 1f) {
+        end = (start + safeSpan).coerceAtMost(1f)
+      } else {
+        end = 1f
+        start = (1f - safeSpan).coerceAtLeast(0f)
+      }
+    }
+    return LoopRegion(startFraction = start, endFraction = end, enabled = enabled)
+  }
+
+  fun shouldLoopJump(
+    positionMs: Long,
+    durationMs: Long,
+    isLooping: Boolean,
+    loopRegion: LoopRegion
+  ): Boolean {
+    if (!isLooping || !loopRegion.enabled || durationMs <= 0L) return false
+    val norm = normalizeLoopRegion(loopRegion.startFraction, loopRegion.endFraction, true)
+    val endMs = computeSeekTargetMs(norm.endFraction, durationMs)
+    return endMs > 0L && positionMs >= endMs
+  }
+
   fun advanceLoopPositionMs(nextMs: Long, durationMs: Long, isLooping: Boolean): Long {
     if (durationMs <= 0L) return 0L
     if (nextMs < 0L) return 0L
     return if (isLooping) nextMs % durationMs else nextMs.coerceIn(0L, durationMs)
+  }
+
+  fun advanceLoopPositionInRegionMs(
+    nextMs: Long,
+    durationMs: Long,
+    isLooping: Boolean,
+    loopRegion: LoopRegion
+  ): Long {
+    if (durationMs <= 0L) return 0L
+    if (!isLooping || !loopRegion.enabled) {
+      return advanceLoopPositionMs(nextMs, durationMs, isLooping)
+    }
+    val norm = normalizeLoopRegion(loopRegion.startFraction, loopRegion.endFraction, true)
+    val startMs = computeSeekTargetMs(norm.startFraction, durationMs)
+    val endMs = computeSeekTargetMs(norm.endFraction, durationMs).coerceAtLeast(startMs + 1L)
+    if (nextMs < startMs) return startMs
+    val span = (endMs - startMs).coerceAtLeast(1L)
+    return if (nextMs >= endMs) {
+      startMs + ((nextMs - startMs) % span)
+    } else {
+      nextMs.coerceIn(startMs, endMs)
+    }
+  }
+
+  /**
+   * Snaps a scrub/loop fraction to the nearest beat division ONLY when a real BPM > 0 is known.
+   * Returns clamped fraction unchanged when BPM is null or <= 0.
+   */
+  fun snapFractionToBeatGrid(fraction: Float, durationMs: Long, bpm: Double?): Float {
+    val clamped = clampFraction(fraction)
+    if (bpm == null || bpm <= 0.0 || bpm.isNaN() || durationMs <= 0L) return clamped
+    val beatMs = 60_000.0 / bpm
+    if (beatMs <= 0.0) return clamped
+    val targetMs = clamped * durationMs.toDouble()
+    val snappedMs = (Math.round(targetMs / beatMs) * beatMs).coerceIn(0.0, durationMs.toDouble())
+    return (snappedMs / durationMs.toDouble()).toFloat().coerceIn(0f, 1f)
   }
 
   fun formatDurationMmSs(ms: Long): String {
@@ -168,8 +249,52 @@ class StudioAudioPlayer(private val scope: CoroutineScope) {
   private val _playbackError = MutableStateFlow<String?>(null)
   val playbackError: StateFlow<String?> = _playbackError.asStateFlow()
 
+  private val _loopRegion = MutableStateFlow(LoopRegion())
+  val loopRegion: StateFlow<LoopRegion> = _loopRegion.asStateFlow()
+
   fun clearPlaybackError() {
     _playbackError.value = null
+  }
+
+  fun setLoopRegion(startFraction: Float, endFraction: Float, enabled: Boolean = true) {
+    val norm = PlaybackMath.normalizeLoopRegion(startFraction, endFraction, enabled)
+    _loopRegion.value = norm
+    if (enabled && !_isLooping.value) {
+      toggleLoop()
+    }
+  }
+
+  fun setLoopStartFraction(startFraction: Float) {
+    val current = _loopRegion.value
+    val targetEnd = if (current.enabled) current.endFraction else 1f
+    val clampedStart = PlaybackMath.clampFraction(startFraction).coerceAtMost((targetEnd - PlaybackMath.MIN_LOOP_SPAN_FRACTION).coerceAtLeast(0f))
+    _loopRegion.value = PlaybackMath.normalizeLoopRegion(clampedStart, targetEnd, enabled = true)
+    if (!_isLooping.value) toggleLoop()
+  }
+
+  fun setLoopEndFraction(endFraction: Float) {
+    val current = _loopRegion.value
+    val targetStart = if (current.enabled) current.startFraction else 0f
+    val clampedEnd = PlaybackMath.clampFraction(endFraction).coerceAtLeast((targetStart + PlaybackMath.MIN_LOOP_SPAN_FRACTION).coerceAtMost(1f))
+    _loopRegion.value = PlaybackMath.normalizeLoopRegion(targetStart, clampedEnd, enabled = true)
+    if (!_isLooping.value) toggleLoop()
+  }
+
+  fun toggleLoopRegionEnabled() {
+    val current = _loopRegion.value
+    val nextEnabled = !current.enabled
+    _loopRegion.value = if (nextEnabled) {
+      PlaybackMath.normalizeLoopRegion(current.startFraction, current.endFraction, enabled = true)
+    } else {
+      current.copy(enabled = false)
+    }
+    if (nextEnabled && !_isLooping.value) {
+      toggleLoop()
+    }
+  }
+
+  fun clearLoopRegion() {
+    _loopRegion.value = LoopRegion()
   }
 
   fun loadUri(context: Context, uri: Uri, fallbackDurationMs: Long = 0L) {
@@ -182,6 +307,7 @@ class StudioAudioPlayer(private val scope: CoroutineScope) {
     val appCtx = context.applicationContext
     activeSource = AudioSource.UriSource(appCtx, uri)
     pcmCursorSample = 0
+    _loopRegion.value = LoopRegion()
     _positionMs.value = 0L
     _progress.value = 0f
     _durationMs.value = fallbackDurationMs.coerceAtLeast(0L)
@@ -274,6 +400,7 @@ class StudioAudioPlayer(private val scope: CoroutineScope) {
     }
     activeSource = AudioSource.PcmSource(samples.copyOf(), sampleRate)
     pcmCursorSample = 0
+    _loopRegion.value = LoopRegion()
     val totalMs = ((samples.size.toDouble() / sampleRate.toDouble()) * 1000.0).roundToLong().coerceAtLeast(100L)
     _durationMs.value = totalMs
     _positionMs.value = 0L
@@ -292,6 +419,16 @@ class StudioAudioPlayer(private val scope: CoroutineScope) {
   fun play() {
     val src = activeSource ?: return
     if (_isPlaying.value || !_hasAudio.value || _durationMs.value <= 0L) return
+
+    val region = _loopRegion.value
+    if (_isLooping.value && region.enabled && _durationMs.value > 0L) {
+      val startMs = PlaybackMath.computeSeekTargetMs(region.startFraction, _durationMs.value)
+      val endMs = PlaybackMath.computeSeekTargetMs(region.endFraction, _durationMs.value)
+      val curMs = _positionMs.value
+      if (curMs < startMs || curMs >= endMs) {
+        seekToFraction(region.startFraction)
+      }
+    }
 
     when (src) {
       is AudioSource.UriSource -> {
@@ -437,10 +574,21 @@ class StudioAudioPlayer(private val scope: CoroutineScope) {
             val rawPos = mp.currentPosition.toLong().coerceAtLeast(0L)
             val dur = mp.duration.toLong().let { if (it > 0L) it else _durationMs.value }
             if (dur > 0L) {
-              val safePos = PlaybackMath.advanceLoopPositionMs(rawPos, dur, _isLooping.value)
-              _durationMs.value = dur
-              _positionMs.value = safePos
-              _progress.value = PlaybackMath.computeNormalizedProgress(safePos, dur)
+              val region = _loopRegion.value
+              if (PlaybackMath.shouldLoopJump(rawPos, dur, _isLooping.value, region)) {
+                val startMs = PlaybackMath.computeSeekTargetMs(region.startFraction, dur)
+                try {
+                  mp.seekTo(startMs.toInt())
+                } catch (_: Exception) {}
+                _durationMs.value = dur
+                _positionMs.value = startMs
+                _progress.value = PlaybackMath.computeNormalizedProgress(startMs, dur)
+              } else {
+                val safePos = PlaybackMath.advanceLoopPositionInRegionMs(rawPos, dur, _isLooping.value, region)
+                _durationMs.value = dur
+                _positionMs.value = safePos
+                _progress.value = PlaybackMath.computeNormalizedProgress(safePos, dur)
+              }
             }
           } catch (_: Exception) {
             break
@@ -497,11 +645,29 @@ class StudioAudioPlayer(private val scope: CoroutineScope) {
             continue
           }
           val cursor = pcmCursorSample
+          val region = _loopRegion.value
+          val activeLoopBound = _isLooping.value && region.enabled
+          val loopStartSample = if (activeLoopBound) {
+            PlaybackMath.computePcmSampleIndex(region.startFraction, samples.size)
+          } else 0
+          val loopEndSample = if (activeLoopBound) {
+            PlaybackMath.computePcmSampleIndex(region.endFraction, samples.size).coerceAtLeast(loopStartSample + 1)
+          } else samples.size
+
+          if (activeLoopBound && (cursor < loopStartSample || cursor >= loopEndSample)) {
+            pcmCursorSample = loopStartSample
+            val loopStartMs = PlaybackMath.computeSeekTargetMs(region.startFraction, _durationMs.value)
+            _positionMs.value = loopStartMs
+            _progress.value = region.startFraction
+            continue
+          }
+
           if (cursor >= samples.size) {
             if (_isLooping.value) {
-              pcmCursorSample = 0
-              _positionMs.value = 0L
-              _progress.value = 0f
+              pcmCursorSample = loopStartSample
+              val startPosMs = PlaybackMath.computeSeekTargetMs(if (activeLoopBound) region.startFraction else 0f, _durationMs.value)
+              _positionMs.value = startPosMs
+              _progress.value = if (activeLoopBound) region.startFraction else 0f
               continue
             } else {
               _isPlaying.value = false
@@ -512,7 +678,12 @@ class StudioAudioPlayer(private val scope: CoroutineScope) {
             }
           }
 
-          val count = (samples.size - cursor).coerceAtMost(chunkFloats)
+          val maxBound = if (activeLoopBound) loopEndSample else samples.size
+          val count = (maxBound - cursor).coerceAtLeast(0).coerceAtMost(chunkFloats)
+          if (count <= 0) {
+            pcmCursorSample = loopStartSample
+            continue
+          }
           for (i in 0 until count) {
             val clamped = samples[cursor + i].coerceIn(-1f, 1f)
             shortChunk[i] = (clamped * 32767f).toInt().toShort()
@@ -527,7 +698,7 @@ class StudioAudioPlayer(private val scope: CoroutineScope) {
           if (!_isScrubbing.value) {
             val durMs = _durationMs.value
             val posMs = ((pcmCursorSample.toDouble() / sampleRate.toDouble()) * 1000.0).roundToLong()
-            val safePos = PlaybackMath.advanceLoopPositionMs(posMs, durMs, _isLooping.value)
+            val safePos = PlaybackMath.advanceLoopPositionInRegionMs(posMs, durMs, _isLooping.value, region)
             _positionMs.value = safePos
             _progress.value = PlaybackMath.computeNormalizedProgress(safePos, durMs)
           }
@@ -573,6 +744,7 @@ class StudioAudioPlayer(private val scope: CoroutineScope) {
     }
     releaseActiveEngines()
     activeSource = null
+    _loopRegion.value = LoopRegion()
     _hasAudio.value = false
     _positionMs.value = 0L
     _durationMs.value = 0L

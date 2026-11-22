@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -9,26 +10,17 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.withFrameMillis
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -41,28 +33,19 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.audio.BeatIntensityCalculator
 import com.example.audio.BeatMeterSnapshot
-import com.example.ui.theme.AmberGold
-import com.example.ui.theme.AmberGoldLight
-import com.example.ui.theme.MonospaceMetric
-import com.example.ui.theme.StudioBg
-import com.example.ui.theme.StudioBorder
-import com.example.ui.theme.StudioCardElevated
-import com.example.ui.theme.StudioCyan
-import com.example.ui.theme.StudioMiss
-import com.example.ui.theme.StudioWinner
-import com.example.ui.theme.TextMuted
-import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.*
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
- * Real-time Canvas DSP spectrum & beat parameter meter displaying multi-band energy,
- * peak-hold caps, complexity %, and intensity % feedback inside the Groove Preview Monitor.
+ * Real-time Canvas DSP spectrum & beat parameter meter displaying 12-band FFT energy,
+ * peak-hold caps, complexity %, intensity %, and an expandable 12-Band Spectral Inspector.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -82,12 +65,12 @@ fun BeatIntensityCanvasMeter(
   }
   val modulatedBands = remember(bandCount) { FloatArray(bandCount) { 0.08f } }
   val transitionTick = remember { mutableLongStateOf(0L) }
+  var showSpectralInspector by remember { mutableStateOf(false) }
 
   val currentSnapshot by rememberUpdatedState(snapshot)
   val currentSensitivity by rememberUpdatedState(sensitivity)
   val currentPeakHold by rememberUpdatedState(peakHoldEnabled)
 
-  // Compose-native infinite transition for BPM-paced rhythmic pulse (idling-resource safe in UI tests)
   val infiniteTransition = rememberInfiniteTransition(label = "beat_meter_groove")
   val grooveTimeSecState = infiniteTransition.animateFloat(
     initialValue = 0f,
@@ -99,7 +82,6 @@ fun BeatIntensityCanvasMeter(
     label = "groove_time_sec"
   )
 
-  // Bounded smoothing transition whenever beat parameters or audio analysis change
   LaunchedEffect(snapshot, sensitivity, peakHoldEnabled, isLiveAudio) {
     var frameCount = 0
     val maxTransitionFrames = if (isLiveAudio) 120 else 28
@@ -260,7 +242,6 @@ fun BeatIntensityCanvasMeter(
         outBands = modulatedBands
       )
 
-      // Reference dB lines (-24dB, -12dB, -3dB)
       val gridLines = 3
       for (g in 1..gridLines) {
         val gy = h * (g.toFloat() / (gridLines + 1))
@@ -321,14 +302,103 @@ fun BeatIntensityCanvasMeter(
 
     Row(
       modifier = Modifier.fillMaxWidth(),
-      horizontalArrangement = Arrangement.SpaceBetween
+      horizontalArrangement = Arrangement.SpaceBetween,
+      verticalAlignment = Alignment.CenterVertically
     ) {
-      listOf("32Hz", "125", "500", "2k", "6k", "16k").forEach { label ->
+      listOf("32", "63", "125", "250", "500", "1k", "2k", "4k", "6k", "8k", "12k", "16k").forEach { label ->
         Text(
           text = label,
           style = MonospaceMetric.copy(fontSize = 8.sp),
-          color = TextMuted
+          color = TextMuted,
+          maxLines = 1,
+          softWrap = false
         )
+      }
+    }
+
+    Spacer(modifier = Modifier.height(4.dp))
+
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .defaultMinSize(minHeight = 48.dp)
+        .clip(RoundedCornerShape(6.dp))
+        .clickable { showSpectralInspector = !showSpectralInspector }
+        .padding(horizontal = 4.dp, vertical = 4.dp)
+        .testTag("action_toggle_fft_inspector"),
+      horizontalArrangement = Arrangement.SpaceBetween,
+      verticalAlignment = Alignment.CenterVertically
+    ) {
+      Text(
+        text = if (snapshot.isMeasuredAudioSpectrum) {
+          "12-Band Spectral Inspector (Measured FFT)"
+        } else {
+          "12-Band Spectral Inspector (Estimated · No Audio)"
+        },
+        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+        color = if (snapshot.isMeasuredAudioSpectrum) StudioWinner else AmberGold,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.weight(1f)
+      )
+      Icon(
+        imageVector = if (showSpectralInspector) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+        contentDescription = if (showSpectralInspector) "Hide 12-band spectrum breakdown" else "Show 12-band spectrum breakdown",
+        tint = TextSecondary,
+        modifier = Modifier.size(18.dp)
+      )
+    }
+
+    AnimatedVisibility(visible = showSpectralInspector) {
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(top = 4.dp)
+          .testTag("fft_spectral_inspector_panel"),
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+      ) {
+        snapshot.bandLabels.forEachIndexed { idx, freq ->
+          val level = snapshot.bandTargets.getOrElse(idx) { 0f }.coerceIn(0f, 1f)
+          val pct = (level * 100f).roundToInt()
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+          ) {
+            Text(
+              text = "${freq}Hz",
+              style = MonospaceMetric.copy(fontSize = 9.sp),
+              color = TextSecondary,
+              modifier = Modifier.width(40.dp)
+            )
+            Box(
+              modifier = Modifier
+                .weight(1f)
+                .height(6.dp)
+                .clip(RoundedCornerShape(3.dp))
+                .background(StudioCardElevated)
+            ) {
+              Box(
+                modifier = Modifier
+                  .fillMaxWidth(level.coerceAtLeast(0.03f))
+                  .fillMaxHeight()
+                  .background(
+                    when {
+                      level >= 0.8f -> StudioMiss
+                      level >= 0.5f -> AmberGold
+                      else -> StudioCyan
+                    }
+                  )
+              )
+            }
+            Text(
+              text = if (snapshot.isMeasuredAudioSpectrum || snapshot.audioDriven) "$pct%" else "~$pct%",
+              style = MonospaceMetric.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
+              color = if (snapshot.isMeasuredAudioSpectrum) StudioCyan else AmberGold,
+              modifier = Modifier.width(34.dp)
+            )
+          }
+        }
       }
     }
   }

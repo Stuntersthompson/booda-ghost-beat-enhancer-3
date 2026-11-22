@@ -12,6 +12,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -67,38 +68,56 @@ fun SimpleScreen(viewModel: MainViewModel) {
   }
 
   val quickActionsBlock: @Composable () -> Unit = {
-    Row(
+    FlowRow(
       modifier = Modifier.fillMaxWidth(),
-      horizontalArrangement = Arrangement.spacedBy(8.dp)
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
       Button(
         onClick = { viewModel.updateSimplePrompt() },
         colors = ButtonDefaults.buttonColors(containerColor = StudioCardElevated),
         shape = RoundedCornerShape(8.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
         modifier = Modifier
           .weight(1f)
-          .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+          .defaultMinSize(minWidth = 104.dp, minHeight = 48.dp)
           .semantics { contentDescription = "Regenerate Simple composer prompt" }
           .testTag("action_regen_simple")
       ) {
         Icon(Icons.Default.Bolt, contentDescription = null, tint = AmberGold, modifier = Modifier.size(16.dp))
         Spacer(modifier = Modifier.width(4.dp))
-        Text("Regenerate", color = TextPrimary)
+        Text("Regenerate", color = TextPrimary, maxLines = 1, softWrap = false)
       }
 
       Button(
         onClick = { viewModel.randomizeAll() },
         colors = ButtonDefaults.buttonColors(containerColor = StudioCardElevated),
         shape = RoundedCornerShape(8.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
         modifier = Modifier
           .weight(1f)
-          .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+          .defaultMinSize(minWidth = 104.dp, minHeight = 48.dp)
           .semantics { contentDescription = "Randomize lane and Simple composer prompt" }
           .testTag("action_random_simple")
       ) {
         Icon(Icons.Default.Shuffle, contentDescription = null, tint = StudioCyan, modifier = Modifier.size(16.dp))
         Spacer(modifier = Modifier.width(4.dp))
-        Text("Randomize", color = TextPrimary)
+        Text("Randomize", color = TextPrimary, maxLines = 1, softWrap = false)
+      }
+
+      OutlinedButton(
+        onClick = { viewModel.loadBuildToSimple(context) },
+        shape = RoundedCornerShape(8.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+        modifier = Modifier
+          .fillMaxWidth()
+          .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+          .semantics { contentDescription = "Import active Build boxes into Simple composer" }
+          .testTag("action_load_build_to_simple")
+      ) {
+        Icon(Icons.Default.Download, contentDescription = null, tint = AmberGold, modifier = Modifier.size(16.dp))
+        Spacer(modifier = Modifier.width(6.dp))
+        Text("Load Active Build -> Simple", color = AmberGold, maxLines = 1, softWrap = false)
       }
     }
   }

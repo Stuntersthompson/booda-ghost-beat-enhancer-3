@@ -46,6 +46,22 @@ class FavoriteRepository(private val favoriteDao: FavoritePromptDao) {
     return favoriteDao.getFavoriteById(id)
   }
 
+  suspend fun getAllFavoritesSnapshot(): List<FavoritePromptEntity> {
+    return favoriteDao.getAllFavoritesOnce()
+  }
+
+  suspend fun restoreFavorites(items: List<FavoritePromptEntity>, replaceExisting: Boolean): Int {
+    if (replaceExisting) {
+      favoriteDao.clearAllFavorites()
+    }
+    var count = 0
+    items.forEach { fav ->
+      favoriteDao.insertFavorite(fav)
+      count++
+    }
+    return count
+  }
+
   suspend fun exportFavoritesJson(favorites: List<FavoritePromptEntity>): String {
     val envelope = JSONObject().apply {
       put("app", "BooDa Beat Enhancer")

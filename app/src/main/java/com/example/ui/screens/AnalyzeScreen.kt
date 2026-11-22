@@ -41,6 +41,8 @@ import com.example.ai.GeminiBeatService
 import com.example.ai.TranscriptionTarget
 import com.example.ai.TranscriptionUiState
 import com.example.audio.AudioAnalysisResult
+import com.example.audio.LoopRegion
+import com.example.audio.PlaybackMath
 import com.example.ui.components.AudioMeterCard
 import com.example.ui.components.RealtimeWaveformVisualizer
 import com.example.ui.components.WaveformTransportBar
@@ -78,6 +80,8 @@ fun AnalyzeScreen(viewModel: MainViewModel) {
   val hasPlayableAudio by viewModel.hasPlayableAudio.collectAsStateWithLifecycle()
   val isLoopingAudio by viewModel.isLoopingAudio.collectAsStateWithLifecycle()
   val isScrubbingAudio by viewModel.isScrubbingAudio.collectAsStateWithLifecycle()
+  val loopRegion by viewModel.loopRegion.collectAsStateWithLifecycle()
+  val snapLoopToBeat by viewModel.snapLoopToBeat.collectAsStateWithLifecycle()
 
   var showWordsDialog by rememberSaveable { mutableStateOf(false) }
   var wordsInput by rememberSaveable(analysis?.fileName, analysis?.sampleWordsText) {
@@ -204,13 +208,21 @@ fun AnalyzeScreen(viewModel: MainViewModel) {
               playbackProgressState = playbackProgressState,
               sensitivityState = sensitivityState,
               peakHoldState = peakHoldState,
+              loopRegion = loopRegion,
+              isBeatSnapEnabled = snapLoopToBeat,
               onSeek = { viewModel.seekAudioToFraction(it) },
               onScrubStart = { viewModel.beginAudioScrub(it) },
               onScrubPreview = { viewModel.previewAudioScrub(it) },
               onScrubEnd = { viewModel.endAudioScrub(it) },
               onTogglePlayPause = { viewModel.togglePlayPauseAudio() },
               onStop = { viewModel.stopAudioPlayback() },
-              onToggleLoop = { viewModel.toggleAudioLoop() }
+              onToggleLoop = { viewModel.toggleAudioLoop() },
+              onLoopStartChanged = { viewModel.setLoopStartFraction(it) },
+              onLoopEndChanged = { viewModel.setLoopEndFraction(it) },
+              onMarkLoopA = { viewModel.markLoopStartAtPlayhead(context) },
+              onMarkLoopB = { viewModel.markLoopEndAtPlayhead(context) },
+              onClearLoop = { viewModel.clearLoopRegion() },
+              onToggleBeatSnap = { viewModel.toggleSnapLoopToBeat() }
             )
           }
 
@@ -357,13 +369,21 @@ fun AnalyzeScreen(viewModel: MainViewModel) {
               playbackProgressState = playbackProgressState,
               sensitivityState = sensitivityState,
               peakHoldState = peakHoldState,
+              loopRegion = loopRegion,
+              isBeatSnapEnabled = snapLoopToBeat,
               onSeek = { viewModel.seekAudioToFraction(it) },
               onScrubStart = { viewModel.beginAudioScrub(it) },
               onScrubPreview = { viewModel.previewAudioScrub(it) },
               onScrubEnd = { viewModel.endAudioScrub(it) },
               onTogglePlayPause = { viewModel.togglePlayPauseAudio() },
               onStop = { viewModel.stopAudioPlayback() },
-              onToggleLoop = { viewModel.toggleAudioLoop() }
+              onToggleLoop = { viewModel.toggleAudioLoop() },
+              onLoopStartChanged = { viewModel.setLoopStartFraction(it) },
+              onLoopEndChanged = { viewModel.setLoopEndFraction(it) },
+              onMarkLoopA = { viewModel.markLoopStartAtPlayhead(context) },
+              onMarkLoopB = { viewModel.markLoopEndAtPlayhead(context) },
+              onClearLoop = { viewModel.clearLoopRegion() },
+              onToggleBeatSnap = { viewModel.toggleSnapLoopToBeat() }
             )
           }
 
@@ -781,13 +801,21 @@ private fun AnalyzedWaveformSection(
   playbackProgressState: State<Float>,
   sensitivityState: State<Float>,
   peakHoldState: State<Boolean>,
+  loopRegion: LoopRegion,
+  isBeatSnapEnabled: Boolean,
   onSeek: (Float) -> Unit,
   onScrubStart: (Float) -> Unit,
   onScrubPreview: (Float) -> Unit,
   onScrubEnd: (Float) -> Unit,
   onTogglePlayPause: () -> Unit,
   onStop: () -> Unit,
-  onToggleLoop: () -> Unit
+  onToggleLoop: () -> Unit,
+  onLoopStartChanged: (Float) -> Unit,
+  onLoopEndChanged: (Float) -> Unit,
+  onMarkLoopA: () -> Unit,
+  onMarkLoopB: () -> Unit,
+  onClearLoop: () -> Unit,
+  onToggleBeatSnap: () -> Unit
 ) {
   Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
     RealtimeWaveformVisualizer(
@@ -809,8 +837,33 @@ private fun AnalyzedWaveformSection(
       activeLane = activeLane,
       beatResetKey = analysis.fileName,
       bpm = analysis.bpm,
-      durationSec = analysis.durationSec
+      durationSec = analysis.durationSec,
+      loopStartFraction = loopRegion.startFraction,
+      loopEndFraction = loopRegion.endFraction,
+      isLoopRegionEnabled = loopRegion.enabled,
+      onLoopStartChanged = if (hasPlayableAudio && !isRecording) onLoopStartChanged else null,
+      onLoopEndChanged = if (hasPlayableAudio && !isRecording) onLoopEndChanged else null
     )
+
+    if (loopRegion.enabled && playbackDurationMs > 0L) {
+      val aTime = PlaybackMath.formatDurationMmSs((loopRegion.startFraction * playbackDurationMs).toLong())
+      val bTime = PlaybackMath.formatDurationMmSs((loopRegion.endFraction * playbackDurationMs).toLong())
+      Surface(
+        color = StudioCardElevated,
+        shape = RoundedCornerShape(8.dp),
+        modifier = Modifier
+          .fillMaxWidth()
+          .border(0.5.dp, StudioCyan.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+          .testTag("analyze_loop_region_chip")
+      ) {
+        Text(
+          text = "A-B Loop Active: $aTime -> $bTime${if (isBeatSnapEnabled && analysis.isAudioMeasured && analysis.bpm != null) " (Beat Snapped)" else ""}",
+          style = MonospaceMetric.copy(fontSize = 11.sp),
+          color = StudioCyan,
+          modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+        )
+      }
+    }
 
     if (hasPlayableAudio && !isRecording) {
       WaveformTransportBar(
@@ -822,7 +875,16 @@ private fun AnalyzedWaveformSection(
         onTogglePlayPause = onTogglePlayPause,
         onStop = onStop,
         onToggleLoop = onToggleLoop,
-        onSeekFraction = onSeek
+        onSeekFraction = onSeek,
+        isLoopRegionEnabled = loopRegion.enabled,
+        loopStartFraction = loopRegion.startFraction,
+        loopEndFraction = loopRegion.endFraction,
+        isBeatSnapEnabled = isBeatSnapEnabled,
+        hasMeasuredBpm = analysis.isAudioMeasured && analysis.bpm != null,
+        onMarkLoopA = onMarkLoopA,
+        onMarkLoopB = onMarkLoopB,
+        onClearLoop = onClearLoop,
+        onToggleBeatSnap = onToggleBeatSnap
       )
     }
   }

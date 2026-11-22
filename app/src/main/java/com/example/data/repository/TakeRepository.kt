@@ -67,6 +67,22 @@ class TakeRepository(private val takeDao: TakeDao) {
     return Pair(total, winners)
   }
 
+  suspend fun getAllTakesSnapshot(): List<TakeEntity> {
+    return takeDao.getAllTakesOnce()
+  }
+
+  suspend fun restoreTakes(takes: List<TakeEntity>, replaceExisting: Boolean): Int {
+    if (replaceExisting) {
+      takeDao.clearAllTakes()
+    }
+    var count = 0
+    takes.forEach { t ->
+      takeDao.insertTake(t.copy(id = 0))
+      count++
+    }
+    return count
+  }
+
   suspend fun exportTakesJson(takes: List<TakeEntity>): String {
     val envelope = org.json.JSONObject().apply {
       put("app", "BooDa Beat Enhancer")
