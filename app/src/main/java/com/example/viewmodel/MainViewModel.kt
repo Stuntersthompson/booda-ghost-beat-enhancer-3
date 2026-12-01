@@ -33,6 +33,7 @@ import com.example.audio.TapTempoState
 import com.example.audio.TapTempoTracker
 import com.example.data.db.AppDatabase
 import com.example.data.model.*
+import com.example.data.repository.CustomSequencerPresetRepository
 import com.example.data.repository.FavoriteRepository
 import com.example.data.repository.HistoryImportMode
 import com.example.data.repository.HistorySchemaValidationResult
@@ -117,6 +118,7 @@ class MainViewModel(
   val historyRepo = PromptHistoryRepository(database.promptHistoryDao())
   val promptTemplateRepo = PromptTemplateRepository(database.promptTemplateDao())
   val sessionRepo = PromptSessionRepository(database.promptSessionDao())
+  val customSequencerPresetRepo = CustomSequencerPresetRepository(database.customSequencerPresetDao())
   val preferencesRepo = StudioPreferencesRepository(application)
   private val audioAnalyzer = AudioAnalyzer(application)
   private val audioRecorder = AudioRecorder()
@@ -254,6 +256,41 @@ class MainViewModel(
 
   private val _selectedSequencerSectionId = MutableStateFlow("sec_01_intro")
   val selectedSequencerSectionId: StateFlow<String> = _selectedSequencerSectionId.asStateFlow()
+
+  private val _sequencerLaneAssignments = MutableStateFlow<Map<SequencerLaneType, SequencerGenrePreset>>(emptyMap())
+  val sequencerLaneAssignments: StateFlow<Map<SequencerLaneType, SequencerGenrePreset>> = _sequencerLaneAssignments.asStateFlow()
+
+  private val _sequencerPresetUndoSnapshot = MutableStateFlow<SequencerPresetUndoSnapshot?>(null)
+  val sequencerPresetUndoSnapshot: StateFlow<SequencerPresetUndoSnapshot?> = _sequencerPresetUndoSnapshot.asStateFlow()
+
+  private val _sequencerPresetQuery = MutableStateFlow("")
+  val sequencerPresetQuery: StateFlow<String> = _sequencerPresetQuery.asStateFlow()
+
+  private val _sequencerPresetCategory = MutableStateFlow("All")
+  val sequencerPresetCategory: StateFlow<String> = _sequencerPresetCategory.asStateFlow()
+
+  val customSequencerPresets: StateFlow<List<SequencerGenrePreset>> = customSequencerPresetRepo.allCustomPresets
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val allSequencerPresets: StateFlow<List<SequencerGenrePreset>> = customSequencerPresets
+    .map { custom -> custom + SequencerPresetCatalog.PRESETS }
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SequencerPresetCatalog.PRESETS)
+
+  private val _lastDeletedCustomPreset = MutableStateFlow<CustomSequencerPresetEntity?>(null)
+  val lastDeletedCustomPreset: StateFlow<CustomSequencerPresetEntity?> = _lastDeletedCustomPreset.asStateFlow()
+
+  // Audio BPM/Key Sync & Batch Session Export State
+  private val _syncedBpm = MutableStateFlow<Int?>(null)
+  val syncedBpm: StateFlow<Int?> = _syncedBpm.asStateFlow()
+
+  private val _syncedKey = MutableStateFlow<String?>(null)
+  val syncedKey: StateFlow<String?> = _syncedKey.asStateFlow()
+
+  private val _audioSyncUndoSnapshot = MutableStateFlow<AudioSyncUndoSnapshot?>(null)
+  val audioSyncUndoSnapshot: StateFlow<AudioSyncUndoSnapshot?> = _audioSyncUndoSnapshot.asStateFlow()
+
+  private val _batchSelectedSessionIds = MutableStateFlow<Set<Long>>(emptySet())
+  val batchSelectedSessionIds: StateFlow<Set<Long>> = _batchSelectedSessionIds.asStateFlow()
 
   private val _clipboardFeedback = MutableStateFlow<ClipboardFeedbackState?>(null)
   val clipboardFeedback: StateFlow<ClipboardFeedbackState?> = _clipboardFeedback.asStateFlow()
@@ -454,6 +491,7 @@ class MainViewModel(
     } else {
       resetToPreserveDefaults()
     }
+    restorePersistedSequencerState()
     viewModelScope.launch(Dispatchers.IO) {
       promptTemplateRepo.ensureSeeded()
     }
@@ -1656,12 +1694,182 @@ class MainViewModel(
     _audioAnalysis.value = updated
   }
 
+  fun syncAnalysisBpmAndKey(
+    context: Context? = null,
+    overrideBpm: Int? = null,
+    overrideKey: String? = null
+  ) {
+    val analysis = _audioAnalysis.value
+    val targetBpm = (overrideBpm ?: analysis?.bpm?.toInt())?.takeIf { it in 40..240 }
+    val targetKey = (overrideKey ?: analysis?.keyName)
+      ?.trim()
+      ?.takeIf { it.isNotEmpty() && !it.equals("Unread", ignoreCase = true) }
+
+    if (targetBpm == null && targetKey == null) {
+      if (context != null) {
+        Toast.makeText(context, "No measured BPM or Key detected to sync yet", Toast.LENGTH_SHORT).show()
+      }
+      return
+    }
+
+    _audioSyncUndoSnapshot.value = AudioSyncUndoSnapshot(
+      previousStylePrompt = _stylePrompt.value,
+      previousSimplePrompt = _simplePrompt.value,
+      previousLyricsMap = _lyricsMap.value,
+      previousSyncedBpm = _syncedBpm.value,
+      previousSyncedKey = _syncedKey.value,
+      summary = "Synced ${listOfNotNull(targetBpm?.let { "$it BPM" }, targetKey).joinToString(" · ")}"
+    )
+
+    val syncRes = AudioBpmKeySyncHelper.syncIntoPrompts(
+      currentStylePrompt = _stylePrompt.value,
+      currentSimplePrompt = _simplePrompt.value,
+      jobType = _jobType.value,
+      bpm = targetBpm,
+      keyName = targetKey,
+      activeLane = _activeLane.value
+    )
+
+    _syncedBpm.value = syncRes.syncedBpm
+    _syncedKey.value = syncRes.syncedKey
+    _stylePrompt.value = syncRes.nextStylePrompt
+    _simplePrompt.value = syncRes.nextSimplePrompt
+    savedStateHandle[KEY_STYLE_PROMPT] = syncRes.nextStylePrompt
+    savedStateHandle[KEY_SIMPLE_PROMPT] = syncRes.nextSimplePrompt
+
+    syncSequencerToLyricsMap()
+    persistSequencerState()
+
+    if (context != null) {
+      Toast.makeText(context, syncRes.summary, Toast.LENGTH_SHORT).show()
+    }
+  }
+
+  fun undoAudioBpmKeySync(context: Context? = null) {
+    val snap = _audioSyncUndoSnapshot.value ?: return
+    _stylePrompt.value = snap.previousStylePrompt
+    _simplePrompt.value = snap.previousSimplePrompt
+    _lyricsMap.value = snap.previousLyricsMap
+    _syncedBpm.value = snap.previousSyncedBpm
+    _syncedKey.value = snap.previousSyncedKey
+    _audioSyncUndoSnapshot.value = null
+    savedStateHandle[KEY_STYLE_PROMPT] = snap.previousStylePrompt
+    savedStateHandle[KEY_SIMPLE_PROMPT] = snap.previousSimplePrompt
+    savedStateHandle[KEY_LYRICS_MAP] = snap.previousLyricsMap
+    persistSequencerState()
+    if (context != null) {
+      Toast.makeText(context, "Undid BPM/Key sync", Toast.LENGTH_SHORT).show()
+    }
+  }
+
+  fun dismissAudioSyncUndo() {
+    _audioSyncUndoSnapshot.value = null
+  }
+
+  fun clearSyncedBpmKey(context: Context? = null) {
+    _syncedBpm.value = null
+    _syncedKey.value = null
+    syncSequencerToLyricsMap()
+    persistSequencerState()
+    if (context != null) {
+      Toast.makeText(context, "Cleared sequencer BPM/Key lock", Toast.LENGTH_SHORT).show()
+    }
+  }
+
+  fun applyAiPromptToBuild(prompt: String, context: Context? = null) {
+    val clean = SunoComplianceAuditor.stripArtistNames(prompt.trim())
+    if (clean.isEmpty()) return
+    val finalStyle = if (_jobType.value == JobType.PRESERVE && !clean.contains(LOCK_LINE)) {
+      val budget = (STYLE_LIMIT - LOCK_LINE.length - 2).coerceAtLeast(0)
+      "$LOCK_LINE. ${clean.take(budget).trim()}"
+    } else {
+      clean.take(STYLE_LIMIT)
+    }
+    updateStylePrompt(finalStyle)
+    _audioAnalysis.value?.let { a ->
+      val bpm = a.bpm?.toInt()?.takeIf { it in 40..240 }
+      val key = a.keyName?.takeIf { !it.equals("Unread", ignoreCase = true) }
+      if (bpm != null || key != null) {
+        _syncedBpm.value = bpm
+        _syncedKey.value = key
+        syncSequencerToLyricsMap()
+        persistSequencerState()
+      }
+    }
+    recordGeneratedPrompt(
+      prompt = finalStyle,
+      source = "AI-Analyst->Build",
+      lane = _audioAnalysis.value?.suggestedLane ?: _activeLane.value,
+      bpm = _audioAnalysis.value?.bpm?.toInt()
+    )
+    setTab(StudioTab.BUILD)
+    if (context != null) {
+      Toast.makeText(context, "Applied AI prompt into Build", Toast.LENGTH_SHORT).show()
+    }
+  }
+
+  fun applyAiPromptToSimple(prompt: String, context: Context? = null) {
+    val clean = SunoComplianceAuditor.stripArtistNames(prompt.trim())
+    if (clean.isEmpty()) return
+    val finalStyle = if (_jobType.value == JobType.PRESERVE && !clean.contains(LOCK_LINE)) {
+      val budget = (STYLE_LIMIT - LOCK_LINE.length - 2).coerceAtLeast(0)
+      "$LOCK_LINE. ${clean.take(budget).trim()}"
+    } else {
+      clean.take(STYLE_LIMIT)
+    }
+    val bpmPhrase = _audioAnalysis.value?.bpm?.toInt()?.let { "at $it BPM, " } ?: ""
+    val composed = """$finalStyle
+[Instrumental]
+[Intro] (groove establishes ${bpmPhrase}mood)
+[Verse 1] (tight drum pocket underneath)
+[Chorus 1] (peak drop & 808 energy)
+[Outro] (clean fade)
+[End]""".take(SIMPLE_WORKING_LIMIT)
+    updateSimplePrompt(composed)
+    recordGeneratedPrompt(
+      prompt = finalStyle,
+      source = "AI-Analyst->Simple",
+      lane = _audioAnalysis.value?.suggestedLane ?: _activeLane.value,
+      bpm = _audioAnalysis.value?.bpm?.toInt()
+    )
+    setTab(StudioTab.SIMPLE)
+    if (context != null) {
+      Toast.makeText(context, "Loaded AI prompt into Simple", Toast.LENGTH_SHORT).show()
+    }
+  }
+
+  fun pushSampleWordsToBuildMap(context: Context? = null) {
+    val words = _audioAnalysis.value?.sampleWordsText?.trim().orEmpty()
+      .ifBlank { _aiConsultation.value?.heardVocalText?.trim().orEmpty() }
+    if (words.isBlank() || words.contains("No intelligible", ignoreCase = true)) {
+      if (context != null) {
+        Toast.makeText(context, "No audible vocal words to push yet", Toast.LENGTH_SHORT).show()
+      }
+      return
+    }
+    applyTranscriptToLyrics(
+      transcript = words,
+      sectionTag = "Sample Hook",
+      replaceExisting = false,
+      context = context
+    )
+    setTab(StudioTab.BUILD)
+  }
+
   fun sendAnalysisToBuild() {
     val a = _audioAnalysis.value ?: return
     setLane(a.suggestedLane)
     val nextStyle = if (_jobType.value == JobType.PRESERVE) a.promptPreserve else a.promptOriginal
     _stylePrompt.value = nextStyle.take(STYLE_LIMIT)
     savedStateHandle[KEY_STYLE_PROMPT] = _stylePrompt.value
+    val measuredBpm = a.bpm?.toInt()?.takeIf { it in 40..240 }
+    val measuredKey = a.keyName?.takeIf { !it.equals("Unread", ignoreCase = true) }
+    if (measuredBpm != null || measuredKey != null) {
+      _syncedBpm.value = measuredBpm
+      _syncedKey.value = measuredKey
+      syncSequencerToLyricsMap()
+      persistSequencerState()
+    }
     recordGeneratedPrompt(
       prompt = _stylePrompt.value,
       source = "Send-to-Build",
@@ -1674,11 +1882,19 @@ class MainViewModel(
   fun sendAnalysisToSimple() {
     val a = _audioAnalysis.value ?: return
     setLane(a.suggestedLane)
+    val measuredBpm = a.bpm?.toInt()?.takeIf { it in 40..240 }
+    val measuredKey = a.keyName?.takeIf { !it.equals("Unread", ignoreCase = true) }
+    if (measuredBpm != null || measuredKey != null) {
+      _syncedBpm.value = measuredBpm
+      _syncedKey.value = measuredKey
+      persistSequencerState()
+    }
     val bpmPhrase = a.bpm?.toInt()?.let { "at $it BPM, " } ?: ""
+    val keyPhrase = measuredKey?.let { "($it) " } ?: ""
     val rawSimple = if (_jobType.value == JobType.PRESERVE) {
       """${a.promptPreserve}
 [Instrumental]
-[Intro] (uploaded sample plays solo exactly as performed)
+[Intro] (${keyPhrase}uploaded sample plays solo exactly as performed)
 [Verse 1] (canvas drums enter under sample — ${bankRepo.laneDrums(a.suggestedLane)})
 [Chorus 1] (full canvas drop ${bpmPhrase}heavy 808 weight)
 [Breakdown] (sample plays solo untouched)
@@ -1688,7 +1904,7 @@ class MainViewModel(
     } else {
       """${a.promptOriginal}
 [Instrumental]
-[Intro] (main melodic motif establishes atmosphere)
+[Intro] (${keyPhrase}main melodic motif establishes atmosphere)
 [Verse 1] (full groove enters ${bpmPhrase}tight pocket)
 [Chorus 1] (maximum hook energy, punchy 808)
 [Breakdown] (drums out, melody only)
@@ -3834,9 +4050,123 @@ ${_lyricsMap.value}
     _lastDeletedSession.value = null
   }
 
+  fun toggleSessionBatchSelection(sessionId: Long) {
+    val current = _batchSelectedSessionIds.value
+    _batchSelectedSessionIds.value = if (current.contains(sessionId)) {
+      current - sessionId
+    } else {
+      current + sessionId
+    }
+  }
+
+  fun selectAllFilteredSessions(filteredSessions: List<PromptSessionEntity>) {
+    _batchSelectedSessionIds.value = filteredSessions.map { it.id }.toSet()
+  }
+
+  fun clearSessionBatchSelection() {
+    _batchSelectedSessionIds.value = emptySet()
+  }
+
+  fun shareSavedSession(context: Context, session: PromptSessionEntity) {
+    val text = SessionBatchExportFormatter.buildSingleShareText(session)
+    sharePrompt(
+      context = context,
+      title = session.resolveDisplayTitle(),
+      text = text,
+      source = "Session Share",
+      lane = session.activeLane
+    )
+  }
+
+  fun shareSavedSessionsBatch(context: Context, sessionsToExport: List<PromptSessionEntity>) {
+    if (sessionsToExport.isEmpty()) {
+      Toast.makeText(context, "Select at least one session to share", Toast.LENGTH_SHORT).show()
+      return
+    }
+    val bundleText = SessionBatchExportFormatter.buildBatchExportText(sessionsToExport)
+    val sendIntent = Intent().apply {
+      action = Intent.ACTION_SEND
+      putExtra(Intent.EXTRA_TITLE, "BooDa Sessions Export (${sessionsToExport.size})")
+      putExtra(Intent.EXTRA_SUBJECT, "BooDa Beat Enhancer · ${sessionsToExport.size} Suno v6 Sessions")
+      putExtra(Intent.EXTRA_TEXT, bundleText)
+      type = "text/plain"
+    }
+    val chooser = Intent.createChooser(sendIntent, "Share ${sessionsToExport.size} Prompt Session(s)")
+    chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    launchExternalChooser(context, chooser, "No share app available on this device.")
+  }
+
+  fun exportSessionsBatchToUri(
+    context: Context,
+    uri: Uri,
+    sessionsToExport: List<PromptSessionEntity>,
+    filename: String
+  ) {
+    val payload = SessionBatchExportFormatter.buildBatchExportText(sessionsToExport)
+    viewModelScope.launch {
+      val error = withContext(Dispatchers.IO) {
+        try {
+          context.contentResolver.openOutputStream(uri)?.use { out ->
+            out.write(payload.toByteArray(Charsets.UTF_8))
+            out.flush()
+          } ?: return@withContext "Unable to open destination file."
+          null
+        } catch (e: Exception) {
+          e.localizedMessage ?: "Failed to save batch sessions file."
+        }
+      }
+      if (error == null) {
+        Toast.makeText(
+          context,
+          "Exported ${sessionsToExport.size} session(s) to $filename",
+          Toast.LENGTH_LONG
+        ).show()
+      } else {
+        Toast.makeText(context, error, Toast.LENGTH_LONG).show()
+      }
+    }
+  }
+
   // =========================================================================
-  // Feature 3: Visual 16-Section Track Sequencer Actions
+  // Feature 3: Visual 16-Section Track Sequencer Actions + Cold-Start Persistence
   // =========================================================================
+
+  private fun restorePersistedSequencerState() {
+    val savedSectionsJson = preferencesRepo.getSavedSequencerSectionsJson()
+    val savedLanesJson = preferencesRepo.getSavedSequencerLaneAssignmentsJson()
+    val savedBpm = preferencesRepo.getSavedSyncedBpm()
+    val savedKey = preferencesRepo.getSavedSyncedKey()
+
+    _syncedBpm.value = savedBpm
+    _syncedKey.value = savedKey
+
+    if (!savedSectionsJson.isNullOrBlank()) {
+      val restoredSections = SequencerStateSerializer.deserializeSections(savedSectionsJson)
+      _sequencerSections.value = restoredSections
+      if (restoredSections.none { it.id == _selectedSequencerSectionId.value }) {
+        _selectedSequencerSectionId.value = restoredSections.firstOrNull()?.id ?: "sec_01_intro"
+      }
+    }
+
+    if (!savedLanesJson.isNullOrBlank()) {
+      val restoredLanes = SequencerStateSerializer.deserializeLaneAssignments(
+        json = savedLanesJson,
+        availablePresets = allSequencerPresets.value
+      )
+      _sequencerLaneAssignments.value = restoredLanes
+    }
+  }
+
+  private fun persistSequencerState() {
+    preferencesRepo.setSavedSequencerSectionsJson(
+      SequencerStateSerializer.serializeSections(_sequencerSections.value)
+    )
+    preferencesRepo.setSavedSequencerLaneAssignmentsJson(
+      SequencerStateSerializer.serializeLaneAssignments(_sequencerLaneAssignments.value)
+    )
+    preferencesRepo.setSavedSyncedBpm(_syncedBpm.value)
+    preferencesRepo.setSavedSyncedKey(_syncedKey.value)
+  }
 
   fun selectSequencerSection(sectionId: String) {
     if (_sequencerSections.value.any { it.id == sectionId }) {
@@ -3849,6 +4179,16 @@ ${_lyricsMap.value}
     if (updated != _sequencerSections.value) {
       _sequencerSections.value = updated
       syncSequencerToLyricsMap(updated)
+      persistSequencerState()
+    }
+  }
+
+  fun setSequencerSectionBarLength(sectionId: String, barLength: Int) {
+    val updated = TrackSequencerEngine.setSectionBarLength(_sequencerSections.value, sectionId, barLength)
+    if (updated != _sequencerSections.value) {
+      _sequencerSections.value = updated
+      syncSequencerToLyricsMap(updated)
+      persistSequencerState()
     }
   }
 
@@ -3856,12 +4196,14 @@ ${_lyricsMap.value}
     val updated = TrackSequencerEngine.toggleFill(_sequencerSections.value, sectionId, fill)
     _sequencerSections.value = updated
     syncSequencerToLyricsMap(updated)
+    persistSequencerState()
   }
 
   fun toggleSequencerTransition(sectionId: String, transition: TransitionOption) {
     val updated = TrackSequencerEngine.toggleTransition(_sequencerSections.value, sectionId, transition)
     _sequencerSections.value = updated
     syncSequencerToLyricsMap(updated)
+    persistSequencerState()
   }
 
   fun toggleSequencerSectionEnabled(sectionId: String) {
@@ -3869,6 +4211,7 @@ ${_lyricsMap.value}
     if (updated != _sequencerSections.value) {
       _sequencerSections.value = updated
       syncSequencerToLyricsMap(updated)
+      persistSequencerState()
     }
   }
 
@@ -3876,22 +4219,250 @@ ${_lyricsMap.value}
     val updated = TrackSequencerEngine.clearSectionModifiers(_sequencerSections.value, sectionId)
     _sequencerSections.value = updated
     syncSequencerToLyricsMap(updated)
+    persistSequencerState()
   }
 
-  fun syncSequencerToLyricsMap(sections: List<TrackSequencerSection> = _sequencerSections.value) {
+  fun syncSequencerToLyricsMap(
+    sections: List<TrackSequencerSection> = _sequencerSections.value,
+    laneAssignments: Map<SequencerLaneType, SequencerGenrePreset> = _sequencerLaneAssignments.value
+  ) {
     val compiled = TrackSequencerEngine.compileToSunoLyricsMap(
       sections = sections,
       lane = _activeLane.value,
-      jobType = _jobType.value
+      jobType = _jobType.value,
+      laneAssignments = laneAssignments,
+      syncedBpm = _syncedBpm.value,
+      syncedKey = _syncedKey.value
     )
     updateLyricsMap(compiled)
+  }
+
+  fun setSequencerPresetQuery(query: String) {
+    _sequencerPresetQuery.value = query
+  }
+
+  fun setSequencerPresetCategory(category: String) {
+    _sequencerPresetCategory.value = category
+  }
+
+  fun saveCurrentSequencerAsCustomPreset(
+    name: String,
+    category: String = "Custom",
+    bpmOverride: Int? = null,
+    context: Context? = null
+  ) {
+    val effectiveBpm = bpmOverride?.takeIf { it in 50..220 }
+      ?: TrackSequencerEngine.resolveEffectiveBpm(_syncedBpm.value, _sequencerLaneAssignments.value)
+    val sectionsSnapshot = _sequencerSections.value
+    val lanesSnapshot = _sequencerLaneAssignments.value
+    val activeLaneSnapshot = _activeLane.value
+    val styleSnapshot = _stylePrompt.value
+    val excludeSnapshot = _excludeText.value
+
+    viewModelScope.launch(Dispatchers.IO) {
+      customSequencerPresetRepo.saveCustomPreset(
+        name = name,
+        category = category,
+        bpm = effectiveBpm,
+        activeLane = activeLaneSnapshot,
+        sections = sectionsSnapshot,
+        laneAssignments = lanesSnapshot,
+        stylePrompt = styleSnapshot,
+        excludeText = excludeSnapshot
+      )
+    }
+    if (context != null) {
+      val clean = name.trim().ifBlank { "$activeLaneSnapshot Custom" }
+      Toast.makeText(context, "Saved custom preset '$clean'", Toast.LENGTH_SHORT).show()
+    }
+  }
+
+  fun deleteCustomSequencerPreset(preset: SequencerGenrePreset, context: Context? = null) {
+    if (!preset.isCustom || preset.dbId <= 0L) return
+    val dbId = preset.dbId
+    viewModelScope.launch(Dispatchers.IO) {
+      val existing = customSequencerPresetRepo.getById(dbId)
+      if (existing != null) {
+        _lastDeletedCustomPreset.value = existing
+      }
+      customSequencerPresetRepo.deleteById(dbId)
+    }
+    if (context != null) {
+      Toast.makeText(context, "Deleted custom preset '${preset.name}'", Toast.LENGTH_SHORT).show()
+    }
+  }
+
+  fun undoDeleteCustomSequencerPreset(context: Context? = null) {
+    val deleted = _lastDeletedCustomPreset.value ?: return
+    _lastDeletedCustomPreset.value = null
+    viewModelScope.launch(Dispatchers.IO) {
+      customSequencerPresetRepo.restore(deleted)
+    }
+    if (context != null) {
+      Toast.makeText(context, "Restored '${deleted.name}'", Toast.LENGTH_SHORT).show()
+    }
+  }
+
+  fun dismissDeleteCustomPresetUndo() {
+    _lastDeletedCustomPreset.value = null
+  }
+
+  fun dropPresetIntoSequencerLane(
+    preset: SequencerGenrePreset,
+    targetLane: SequencerLaneType,
+    context: Context? = null
+  ) {
+    _sequencerPresetUndoSnapshot.value = SequencerPresetUndoSnapshot(
+      presetName = preset.name,
+      targetDescription = targetLane.label,
+      previousSections = _sequencerSections.value,
+      previousLaneAssignments = _sequencerLaneAssignments.value,
+      previousStylePrompt = _stylePrompt.value,
+      previousLyricsMap = _lyricsMap.value
+    )
+    val result = SequencerPresetCatalog.applyPresetToSequencerLane(
+      currentSections = _sequencerSections.value,
+      currentLaneAssignments = _sequencerLaneAssignments.value,
+      preset = preset,
+      targetLane = targetLane,
+      jobType = _jobType.value
+    )
+    _sequencerSections.value = result.sections
+    _sequencerLaneAssignments.value = result.laneAssignments
+    if (result.sections.none { it.id == _selectedSequencerSectionId.value }) {
+      _selectedSequencerSectionId.value = result.sections.firstOrNull()?.id ?: "sec_01_intro"
+    }
+    syncSequencerToLyricsMap(result.sections, result.laneAssignments)
+    persistSequencerState()
+    if (context != null) {
+      Toast.makeText(context, result.summary, Toast.LENGTH_SHORT).show()
+    }
+  }
+
+  fun applyPresetToAllSequencerLanes(
+    preset: SequencerGenrePreset,
+    context: Context? = null
+  ) {
+    _sequencerPresetUndoSnapshot.value = SequencerPresetUndoSnapshot(
+      presetName = preset.name,
+      targetDescription = "All 4 Lanes",
+      previousSections = _sequencerSections.value,
+      previousLaneAssignments = _sequencerLaneAssignments.value,
+      previousStylePrompt = _stylePrompt.value,
+      previousLyricsMap = _lyricsMap.value
+    )
+    val result = SequencerPresetCatalog.applyPresetToAllLanes(
+      currentSections = _sequencerSections.value,
+      preset = preset,
+      jobType = _jobType.value
+    )
+    _sequencerSections.value = result.sections
+    _sequencerLaneAssignments.value = result.laneAssignments
+    if (result.sections.none { it.id == _selectedSequencerSectionId.value }) {
+      _selectedSequencerSectionId.value = result.sections.firstOrNull()?.id ?: "sec_01_intro"
+    }
+    syncSequencerToLyricsMap(result.sections, result.laneAssignments)
+    persistSequencerState()
+    if (context != null) {
+      Toast.makeText(context, result.summary, Toast.LENGTH_SHORT).show()
+    }
+  }
+
+  fun clearSequencerLane(targetLane: SequencerLaneType, context: Context? = null) {
+    val current = _sequencerLaneAssignments.value
+    if (!current.containsKey(targetLane)) return
+    val removed = current[targetLane]
+    _sequencerPresetUndoSnapshot.value = SequencerPresetUndoSnapshot(
+      presetName = removed?.name ?: targetLane.label,
+      targetDescription = "Cleared ${targetLane.label}",
+      previousSections = _sequencerSections.value,
+      previousLaneAssignments = current,
+      previousStylePrompt = _stylePrompt.value,
+      previousLyricsMap = _lyricsMap.value
+    )
+    val nextAssignments = current - targetLane
+    _sequencerLaneAssignments.value = nextAssignments
+    if (nextAssignments.isEmpty()) {
+      val defaults = TrackSequencerEngine.default16Sections()
+      _sequencerSections.value = defaults
+      syncSequencerToLyricsMap(defaults, nextAssignments)
+    } else {
+      syncSequencerToLyricsMap(_sequencerSections.value, nextAssignments)
+    }
+    persistSequencerState()
+    if (context != null) {
+      Toast.makeText(context, "Cleared ${targetLane.label} lane", Toast.LENGTH_SHORT).show()
+    }
+  }
+
+  fun clearAllSequencerLanes(context: Context? = null) {
+    val defaults = TrackSequencerEngine.default16Sections()
+    _sequencerPresetUndoSnapshot.value = SequencerPresetUndoSnapshot(
+      presetName = "Lane Stack",
+      targetDescription = "Reset All Lanes",
+      previousSections = _sequencerSections.value,
+      previousLaneAssignments = _sequencerLaneAssignments.value,
+      previousStylePrompt = _stylePrompt.value,
+      previousLyricsMap = _lyricsMap.value
+    )
+    _sequencerLaneAssignments.value = emptyMap()
+    _sequencerSections.value = defaults
+    _selectedSequencerSectionId.value = defaults.firstOrNull()?.id ?: "sec_01_intro"
+    syncSequencerToLyricsMap(defaults, emptyMap())
+    persistSequencerState()
+    if (context != null) {
+      Toast.makeText(context, "Cleared all sequencer lane presets", Toast.LENGTH_SHORT).show()
+    }
+  }
+
+  fun blendSequencerStackIntoStylePrompt(context: Context? = null) {
+    val assignments = _sequencerLaneAssignments.value
+    if (assignments.isEmpty()) return
+    _sequencerPresetUndoSnapshot.value = SequencerPresetUndoSnapshot(
+      presetName = "Style Box Blend",
+      targetDescription = "Style Prompt",
+      previousSections = _sequencerSections.value,
+      previousLaneAssignments = assignments,
+      previousStylePrompt = _stylePrompt.value,
+      previousLyricsMap = _lyricsMap.value
+    )
+    val blended = SequencerPresetCatalog.blendLaneAssignmentsIntoStylePrompt(
+      currentStylePrompt = _stylePrompt.value,
+      laneAssignments = assignments,
+      jobType = _jobType.value
+    )
+    updateStylePrompt(blended)
+    if (context != null) {
+      Toast.makeText(context, "Blended ${assignments.size} sequencer lanes into Style Box", Toast.LENGTH_SHORT).show()
+    }
+  }
+
+  fun undoSequencerPresetDrop(context: Context? = null) {
+    val snap = _sequencerPresetUndoSnapshot.value ?: return
+    _sequencerSections.value = snap.previousSections
+    _sequencerLaneAssignments.value = snap.previousLaneAssignments
+    _stylePrompt.value = snap.previousStylePrompt
+    _lyricsMap.value = snap.previousLyricsMap
+    _sequencerPresetUndoSnapshot.value = null
+    persistAllCoreState()
+    persistSequencerState()
+    if (context != null) {
+      Toast.makeText(context, "Undid '${snap.presetName}' -> ${snap.targetDescription}", Toast.LENGTH_SHORT).show()
+    }
+  }
+
+  fun dismissSequencerPresetUndo() {
+    _sequencerPresetUndoSnapshot.value = null
   }
 
   fun resetTrackSequencer(context: Context? = null) {
     val defaults = TrackSequencerEngine.default16Sections()
     _sequencerSections.value = defaults
+    _sequencerLaneAssignments.value = emptyMap()
+    _sequencerPresetUndoSnapshot.value = null
     _selectedSequencerSectionId.value = defaults.firstOrNull()?.id ?: "sec_01_intro"
-    syncSequencerToLyricsMap(defaults)
+    syncSequencerToLyricsMap(defaults, emptyMap())
+    persistSequencerState()
     if (context != null) {
       Toast.makeText(context, "Reset 16-section sequencer & synced Lyrics Map", Toast.LENGTH_SHORT).show()
     }

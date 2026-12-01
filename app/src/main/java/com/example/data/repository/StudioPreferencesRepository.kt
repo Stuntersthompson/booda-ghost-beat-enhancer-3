@@ -92,12 +92,59 @@ class StudioPreferencesRepository(context: Context) {
     prefs.edit().putStringSet(KEY_FAVORITE_STYLE_IDS, copy).apply()
   }
 
+  fun getSavedSequencerSectionsJson(): String? =
+    prefs.getString(KEY_SEQUENCER_SECTIONS_JSON, null)
+
+  fun setSavedSequencerSectionsJson(json: String?) {
+    prefs.edit().apply {
+      if (json.isNullOrBlank()) remove(KEY_SEQUENCER_SECTIONS_JSON)
+      else putString(KEY_SEQUENCER_SECTIONS_JSON, json)
+    }.apply()
+  }
+
+  fun getSavedSequencerLaneAssignmentsJson(): String? =
+    prefs.getString(KEY_SEQUENCER_LANES_JSON, null)
+
+  fun setSavedSequencerLaneAssignmentsJson(json: String?) {
+    prefs.edit().apply {
+      if (json.isNullOrBlank()) remove(KEY_SEQUENCER_LANES_JSON)
+      else putString(KEY_SEQUENCER_LANES_JSON, json)
+    }.apply()
+  }
+
+  fun getSavedSyncedBpm(): Int? {
+    val raw = prefs.getInt(KEY_SYNCED_BPM, -1)
+    return raw.takeIf { it in 40..240 }
+  }
+
+  fun setSavedSyncedBpm(bpm: Int?) {
+    prefs.edit().apply {
+      if (bpm == null || bpm !in 40..240) remove(KEY_SYNCED_BPM)
+      else putInt(KEY_SYNCED_BPM, bpm)
+    }.apply()
+  }
+
+  fun getSavedSyncedKey(): String? =
+    prefs.getString(KEY_SYNCED_KEY, null)?.takeIf { it.isNotBlank() }
+
+  fun setSavedSyncedKey(keyName: String?) {
+    val clean = keyName?.trim()?.takeIf { it.isNotEmpty() && !it.equals("Unread", ignoreCase = true) }
+    prefs.edit().apply {
+      if (clean == null) remove(KEY_SYNCED_KEY)
+      else putString(KEY_SYNCED_KEY, clean)
+    }.apply()
+  }
+
   companion object {
     const val PREFS_NAME = "booda_studio_preferences"
     const val KEY_VISUALIZER_SENSITIVITY = "visualizer_sensitivity"
     const val KEY_PEAK_HOLD_ENABLED = "peak_hold_enabled"
     const val KEY_FAVORITE_STRUCTURE_IDS = "favorite_structure_ids"
     const val KEY_FAVORITE_STYLE_IDS = "favorite_style_ids"
+    const val KEY_SEQUENCER_SECTIONS_JSON = "sequencer_sections_json"
+    const val KEY_SEQUENCER_LANES_JSON = "sequencer_lanes_json"
+    const val KEY_SYNCED_BPM = "sequencer_synced_bpm"
+    const val KEY_SYNCED_KEY = "sequencer_synced_key"
     const val MIN_SENSITIVITY = 0.25f
     const val MAX_SENSITIVITY = 4.0f
     const val SENSITIVITY_STEP = 0.05f

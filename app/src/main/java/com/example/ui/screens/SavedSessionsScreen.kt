@@ -1,7 +1,12 @@
 package com.example.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -14,6 +19,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -41,10 +47,15 @@ fun SavedSessionsScreen(viewModel: MainViewModel) {
   val modeFilter by viewModel.sessionModeFilter.collectAsStateWithLifecycle()
   val activeSessionId by viewModel.activeSessionId.collectAsStateWithLifecycle()
   val lastDeletedSession by viewModel.lastDeletedSession.collectAsStateWithLifecycle()
+  val batchSelectedIds by viewModel.batchSelectedSessionIds.collectAsStateWithLifecycle()
 
   val activeLane by viewModel.activeLane.collectAsStateWithLifecycle()
   val jobType by viewModel.jobType.collectAsStateWithLifecycle()
   val audioAnalysis by viewModel.audioAnalysis.collectAsStateWithLifecycle()
+
+  var batchMode by rememberSaveable { mutableStateOf(false) }
+  var pendingBatchFilename by rememberSaveable { mutableStateOf("booda_sessions_batch.txt") }
+  var pendingBatchIds by rememberSaveable { mutableStateOf(emptyList<Long>()) }
 
   var showSaveDialog by rememberSaveable { mutableStateOf(false) }
   var saveTitleInput by rememberSaveable { mutableStateOf("") }
@@ -57,6 +68,34 @@ fun SavedSessionsScreen(viewModel: MainViewModel) {
       query = searchQuery,
       modeFilter = modeFilter
     )
+  }
+
+  val selectedBatchSessions = remember(sessions, filteredSessions, batchSelectedIds, batchMode) {
+    if (batchMode && batchSelectedIds.isNotEmpty()) {
+      sessions.filter { it.id in batchSelectedIds }
+    } else {
+      filteredSessions
+    }
+  }
+
+  val batchExportLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.CreateDocument("text/plain")
+  ) { uri: Uri? ->
+    if (uri != null) {
+      val chosen = if (pendingBatchIds.isNotEmpty()) {
+        sessions.filter { it.id in pendingBatchIds }
+      } else {
+        filteredSessions
+      }
+      if (chosen.isNotEmpty()) {
+        viewModel.exportSessionsBatchToUri(
+          context = context,
+          uri = uri,
+          sessionsToExport = chosen,
+          filename = pendingBatchFilename
+        )
+      }
+    }
   }
 
   val autoFallbackPreview = remember(activeLane, jobType, audioAnalysis) {
@@ -227,6 +266,122 @@ fun SavedSessionsScreen(viewModel: MainViewModel) {
               )
             }
           }
+
+          if (filteredSessions.isNotEmpty()) {
+            Surface(
+              color = StudioCard,
+              shape = RoundedCornerShape(10.dp),
+              border = BorderStroke(1.dp, if (batchMode) NeonMagenta.copy(alpha = 0.65f) else StudioBorder),
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("sessions_batch_toolbar")
+            ) {
+              Column(
+                modifier = Modifier.padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+              ) {
+                FlowRow(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                  OutlinedButton(
+                    onClick = {
+                      batchMode = !batchMode
+                      if (!batchMode) viewModel.clearSessionBatchSelection()
+                    },
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, if (batchMode) NeonMagenta else NeonCyan.copy(alpha = 0.65f)),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier
+                      .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                      .testTag("sessions_toggle_batch_mode")
+                  ) {
+                    Icon(
+                      imageVector = if (batchMode) Icons.Default.DoneAll else Icons.Default.Checklist,
+                      contentDescription = null,
+                      tint = if (batchMode) NeonMagenta else NeonCyan,
+                      modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                      text = if (batchMode) "Done (${batchSelectedIds.size})" else "Batch Select",
+                      color = if (batchMode) NeonMagenta else NeonCyan,
+                      style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
+                    )
+                  }
+
+                  Button(
+                    onClick = {
+                      val list = selectedBatchSessions
+                      val fname = SessionBatchExportFormatter.buildBatchFilename(list.size)
+                      pendingBatchFilename = fname
+                      pendingBatchIds = list.map { it.id }
+                      batchExportLauncher.launch(fname)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = NeonCyan),
+                    shape = RoundedCornerShape(8.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier
+                      .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                      .testTag("sessions_batch_export_txt")
+                  ) {
+                    Icon(Icons.Default.FileDownload, contentDescription = null, tint = Color.Black, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                      text = "Export .txt (${selectedBatchSessions.size})",
+                      color = Color.Black,
+                      style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Black)
+                    )
+                  }
+
+                  OutlinedButton(
+                    onClick = { viewModel.shareSavedSessionsBatch(context, selectedBatchSessions) },
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, NeonMagenta.copy(alpha = 0.65f)),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier
+                      .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                      .testTag("sessions_batch_share")
+                  ) {
+                    Icon(Icons.Default.Share, contentDescription = null, tint = NeonMagenta, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                      text = "Quick Share",
+                      color = NeonMagenta,
+                      style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
+                    )
+                  }
+                }
+
+                AnimatedVisibility(visible = batchMode) {
+                  Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                  ) {
+                    TextButton(
+                      onClick = { viewModel.selectAllFilteredSessions(filteredSessions) },
+                      modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .testTag("sessions_select_all_filtered")
+                    ) {
+                      Text("Select Filtered (${filteredSessions.size})", color = NeonCyan, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold))
+                    }
+                    if (batchSelectedIds.isNotEmpty()) {
+                      TextButton(
+                        onClick = { viewModel.clearSessionBatchSelection() },
+                        modifier = Modifier
+                          .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                          .testTag("sessions_clear_batch_selection")
+                      ) {
+                        Text("Clear", color = TextSecondary, style = MaterialTheme.typography.labelSmall)
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
         }
       }
 
@@ -268,7 +423,11 @@ fun SavedSessionsScreen(viewModel: MainViewModel) {
           SavedSessionCard(
             session = session,
             isActive = activeSessionId == session.id,
+            batchMode = batchMode,
+            isSelectedForBatch = batchSelectedIds.contains(session.id),
+            onToggleBatchSelect = { viewModel.toggleSessionBatchSelection(session.id) },
             onReopen = { viewModel.reopenSavedSession(session, navigateToBuild = true, context = context) },
+            onShare = { viewModel.shareSavedSession(context, session) },
             onRename = {
               sessionBeingRenamed = session
               renameTitleInput = session.title
@@ -386,7 +545,11 @@ fun SavedSessionsScreen(viewModel: MainViewModel) {
 private fun SavedSessionCard(
   session: PromptSessionEntity,
   isActive: Boolean,
+  batchMode: Boolean,
+  isSelectedForBatch: Boolean,
+  onToggleBatchSelect: () -> Unit,
   onReopen: () -> Unit,
+  onShare: () -> Unit,
   onRename: () -> Unit,
   onDelete: () -> Unit
 ) {
@@ -397,14 +560,19 @@ private fun SavedSessionCard(
   val updatedStr = remember(session.updatedAt) { dateFmt.format(Date(session.updatedAt)) }
 
   Surface(
-    color = if (isActive) StudioCardElevated else StudioCard,
+    color = if (isActive || isSelectedForBatch) StudioCardElevated else StudioCard,
     shape = RoundedCornerShape(12.dp),
     border = BorderStroke(
-      width = if (isActive) 1.5.dp else 1.dp,
-      color = if (isActive) NeonCyan else StudioBorder
+      width = if (isActive || isSelectedForBatch) 1.5.dp else 1.dp,
+      color = when {
+        isSelectedForBatch -> NeonMagenta
+        isActive -> NeonCyan
+        else -> StudioBorder
+      }
     ),
     modifier = Modifier
       .fillMaxWidth()
+      .then(if (batchMode) Modifier.clip(RoundedCornerShape(12.dp)).clickable { onToggleBatchSelect() } else Modifier)
       .testTag("saved_session_card_${session.id}")
   ) {
     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -413,6 +581,16 @@ private fun SavedSessionCard(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.Top
       ) {
+        if (batchMode) {
+          Checkbox(
+            checked = isSelectedForBatch,
+            onCheckedChange = { onToggleBatchSelect() },
+            colors = CheckboxDefaults.colors(checkedColor = NeonMagenta, checkmarkColor = Color.Black),
+            modifier = Modifier
+              .size(48.dp)
+              .testTag("session_batch_checkbox_${session.id}")
+          )
+        }
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
           Text(
             text = session.resolveDisplayTitle(),
@@ -480,6 +658,21 @@ private fun SavedSessionCard(
           Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.Black, modifier = Modifier.size(16.dp))
           Spacer(modifier = Modifier.width(4.dp))
           Text("Reopen", color = Color.Black, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Black))
+        }
+
+        OutlinedButton(
+          onClick = onShare,
+          shape = RoundedCornerShape(8.dp),
+          border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.6f)),
+          contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+          modifier = Modifier
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .semantics { contentDescription = "Share session ${session.resolveDisplayTitle()}" }
+            .testTag("session_share_${session.id}")
+        ) {
+          Icon(Icons.Default.Share, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(15.dp))
+          Spacer(modifier = Modifier.width(4.dp))
+          Text("Share", color = NeonCyan, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold))
         }
 
         OutlinedButton(

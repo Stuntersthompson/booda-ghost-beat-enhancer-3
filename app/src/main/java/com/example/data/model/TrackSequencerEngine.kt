@@ -34,12 +34,20 @@ data class TrackSequencerSection(
   val baseOriginalCue: String,
   val selectedFills: Set<DrumFillOption> = emptySet(),
   val selectedTransitions: Set<TransitionOption> = emptySet(),
-  val isEnabled: Boolean = true
-)
+  val isEnabled: Boolean = true,
+  val barLength: Int = DEFAULT_BAR_LENGTH
+) {
+  companion object {
+    const val DEFAULT_BAR_LENGTH = 4
+  }
+}
 
 object TrackSequencerEngine {
 
   const val SECTION_COUNT = 16
+  const val DEFAULT_BAR_LENGTH = TrackSequencerSection.DEFAULT_BAR_LENGTH
+  const val DEFAULT_BPM = 120
+  val VALID_BAR_LENGTHS: List<Int> = listOf(2, 4, 8, 16)
 
   fun default16Sections(): List<TrackSequencerSection> = listOf(
     TrackSequencerSection(
@@ -269,6 +277,48 @@ object TrackSequencerEngine {
     }
   }
 
+  fun setSectionBarLength(
+    sections: List<TrackSequencerSection>,
+    sectionId: String,
+    barLength: Int
+  ): List<TrackSequencerSection> {
+    val safeBars = barLength.coerceIn(2, 16)
+    return sections.map { section ->
+      if (section.id == sectionId) {
+        section.copy(barLength = safeBars)
+      } else {
+        section
+      }
+    }
+  }
+
+  fun totalActiveBars(sections: List<TrackSequencerSection>): Int =
+    sections.filter { it.isEnabled }.sumOf { it.barLength.coerceIn(2, 16) }
+
+  fun estimateDurationSeconds(sections: List<TrackSequencerSection>, bpm: Int): Int {
+    val totalBars = totalActiveBars(sections)
+    if (totalBars <= 0) return 0
+    val safeBpm = bpm.coerceIn(40, 240)
+    return ((totalBars * 240.0) / safeBpm).toInt().coerceAtLeast(1)
+  }
+
+  fun formatDurationShort(totalSeconds: Int): String {
+    val safe = totalSeconds.coerceAtLeast(0)
+    val mins = safe / 60
+    val secs = safe % 60
+    return "$mins:${secs.toString().padStart(2, '0')}"
+  }
+
+  fun resolveEffectiveBpm(
+    syncedBpm: Int?,
+    laneAssignments: Map<SequencerLaneType, SequencerGenrePreset>
+  ): Int {
+    if (syncedBpm != null && syncedBpm in 40..240) return syncedBpm
+    return laneAssignments[SequencerLaneType.ARRANGEMENT]?.bpm
+      ?: laneAssignments.values.firstOrNull()?.bpm
+      ?: DEFAULT_BPM
+  }
+
   fun clearSectionModifiers(
     sections: List<TrackSequencerSection>,
     sectionId: String
@@ -299,7 +349,9 @@ object TrackSequencerEngine {
     } else {
       null
     }
+    val barTag = if (section.barLength != DEFAULT_BAR_LENGTH) "${section.barLength} bars" else null
     val allParts = buildList {
+      if (barTag != null) add(barTag)
       add(base)
       if (laneFlavor != null && !base.contains(cleanLane, ignoreCase = true)) {
         add(laneFlavor)
@@ -313,10 +365,32 @@ object TrackSequencerEngine {
     sections: List<TrackSequencerSection>,
     lane: String,
     jobType: JobType,
-    maxChars: Int = LYRICS_LIMIT
+    maxChars: Int = LYRICS_LIMIT,
+    laneAssignments: Map<SequencerLaneType, SequencerGenrePreset> = emptyMap(),
+    syncedBpm: Int? = null,
+    syncedKey: String? = null
   ): String {
     val enabled = sections.filter { it.isEnabled }
     val lines = mutableListOf("[Instrumental]")
+    val cleanKey = syncedKey?.trim()?.takeIf { it.isNotEmpty() && !it.equals("Unread", ignoreCase = true) }
+    val cleanBpm = syncedBpm?.takeIf { it in 40..240 }
+    if (cleanBpm != null || cleanKey != null) {
+      val tempoParts = buildList {
+        if (cleanBpm != null) add("$cleanBpm BPM")
+        if (cleanKey != null) add(cleanKey)
+        add("${totalActiveBars(sections)} bars")
+      }
+      lines.add("[Tempo: ${tempoParts.joinToString(" · ")}]")
+    }
+    if (laneAssignments.isNotEmpty()) {
+      val stackSummary = laneAssignments.entries
+        .sortedBy { it.key.ordinal }
+        .joinToString(" | ") { (laneType, preset) ->
+          "${laneType.shortLabel}: ${preset.subgenreTag} (${preset.bpm} BPM)"
+        }
+      val safeSummary = SunoComplianceAuditor.stripArtistNames(stackSummary)
+      lines.add("[Lane Stack: $safeSummary]")
+    }
     enabled.forEach { section ->
       val cue = compileSectionCue(section, lane, jobType)
       lines.add("${section.sunoTag} ($cue)")

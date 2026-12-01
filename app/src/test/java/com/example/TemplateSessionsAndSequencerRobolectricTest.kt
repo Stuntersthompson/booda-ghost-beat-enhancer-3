@@ -322,7 +322,10 @@ class TemplateSessionsAndSequencerRobolectricTest {
     }
     composeTestRule.waitForIdle()
 
-    // Select Verse 1 block, toggle a fill and move it right
+    // Scroll outer vertical container to bring the 16-section strip & inspector into view, then select Verse 1
+    composeTestRule.onNodeWithTag("sequencer_toggle_preset_library").performScrollTo().performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("sequencer_inspector").performScrollTo()
     composeTestRule.onNodeWithTag("sequencer_block_sec_03_verse_1").performScrollTo().performClick()
     composeTestRule.onNodeWithTag("sequencer_fill_snare_roll").performScrollTo().assertHeightIsAtLeast(48.dp).performClick()
     composeTestRule.onNodeWithTag("sequencer_transition_tape_stop").performScrollTo().assertHeightIsAtLeast(48.dp).performClick()

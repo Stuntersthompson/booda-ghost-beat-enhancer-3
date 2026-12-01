@@ -30,6 +30,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import androidx.compose.runtime.saveable.rememberSaveable
 import com.example.data.model.*
 import com.example.ui.theme.*
 
@@ -48,12 +49,44 @@ fun TrackSequencerCard(
   onToggleEnabled: (sectionId: String) -> Unit,
   onClearSectionModifiers: (sectionId: String) -> Unit,
   onResetSequencer: () -> Unit,
-  modifier: Modifier = Modifier
+  modifier: Modifier = Modifier,
+  presetQuery: String = "",
+  presetCategory: String = "All",
+  laneAssignments: Map<SequencerLaneType, SequencerGenrePreset> = emptyMap(),
+  presetUndoSnapshot: SequencerPresetUndoSnapshot? = null,
+  onPresetQueryChange: (String) -> Unit = {},
+  onPresetCategoryChange: (String) -> Unit = {},
+  onDropPresetToLane: (SequencerGenrePreset, SequencerLaneType) -> Unit = { _, _ -> },
+  onApplyPresetToAllLanes: (SequencerGenrePreset) -> Unit = {},
+  onClearLane: (SequencerLaneType) -> Unit = {},
+  onClearAllLanes: () -> Unit = {},
+  onBlendStackToStyle: () -> Unit = {},
+  onUndoPresetDrop: () -> Unit = {},
+  onDismissPresetUndo: () -> Unit = {},
+  syncedBpm: Int? = null,
+  syncedKey: String? = null,
+  onSetBarLength: (sectionId: String, barLength: Int) -> Unit = { _, _ -> },
+  availablePresets: List<SequencerGenrePreset> = SequencerPresetCatalog.PRESETS,
+  deletedCustomPreset: CustomSequencerPresetEntity? = null,
+  onSaveCustomPreset: (name: String, category: String, bpm: Int?) -> Unit = { _, _, _ -> },
+  onDeleteCustomPreset: (SequencerGenrePreset) -> Unit = {},
+  onUndoDeleteCustomPreset: () -> Unit = {},
+  onDismissDeleteCustomPreset: () -> Unit = {},
+  onClearSyncedBpmKey: () -> Unit = {}
 ) {
   val selectedIndex = sections.indexOfFirst { it.id == selectedSectionId }.coerceAtLeast(0)
   val selectedSection = sections.getOrNull(selectedIndex)
   val activeCount = remember(sections) { sections.count { it.isEnabled } }
+  val totalBars = remember(sections) { TrackSequencerEngine.totalActiveBars(sections) }
+  val effectiveBpm = remember(syncedBpm, laneAssignments) {
+    TrackSequencerEngine.resolveEffectiveBpm(syncedBpm, laneAssignments)
+  }
+  val estimatedDuration = remember(sections, effectiveBpm) {
+    val sec = TrackSequencerEngine.estimateDurationSeconds(sections, effectiveBpm)
+    TrackSequencerEngine.formatDurationShort(sec)
+  }
 
+  var showSaveCustomDialog by rememberSaveable { mutableStateOf(false) }
   var draggingSectionId by remember { mutableStateOf<String?>(null) }
   var dragOffsetX by remember { mutableFloatStateOf(0f) }
   val slotStepPx = with(LocalDensity.current) { 100.dp.toPx() }
@@ -82,7 +115,7 @@ fun TrackSequencerCard(
             )
           }
           Text(
-            text = "Long-press & drag pads to reorder, or tap any pad to toggle Fills & Transitions.",
+            text = "Drag genre presets into sequencer lanes, or long-press pads to reorder.",
             style = MaterialTheme.typography.labelSmall,
             color = TextSecondary
           )
@@ -111,6 +144,79 @@ fun TrackSequencerCard(
           }
         }
       }
+
+      // Live Bar Count, Duration & Synced BPM/Key Telemetry Strip
+      FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+      ) {
+        Surface(
+          color = StudioSurface,
+          shape = RoundedCornerShape(6.dp),
+          border = BorderStroke(0.5.dp, NeonCyan.copy(alpha = 0.5f)),
+          modifier = Modifier.testTag("sequencer_timeline_summary")
+        ) {
+          Text(
+            text = "$totalBars Bars · ~$estimatedDuration @ $effectiveBpm BPM",
+            style = MonospaceMetric.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+            color = NeonCyan,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+          )
+        }
+        if (syncedBpm != null || !syncedKey.isNullOrBlank()) {
+          Surface(
+            color = NeonMagentaContainer,
+            shape = RoundedCornerShape(6.dp),
+            border = BorderStroke(0.5.dp, NeonMagenta.copy(alpha = 0.7f)),
+            modifier = Modifier
+              .clip(RoundedCornerShape(6.dp))
+              .clickable { onClearSyncedBpmKey() }
+              .testTag("sequencer_synced_bpm_key_badge")
+          ) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+              Icon(Icons.Default.Sync, contentDescription = null, tint = NeonMagenta, modifier = Modifier.size(12.dp))
+              Spacer(modifier = Modifier.width(4.dp))
+              val label = listOfNotNull(
+                syncedBpm?.let { "$it BPM" },
+                syncedKey?.takeIf { it.isNotBlank() }
+              ).joinToString(" · ")
+              Text(
+                text = "Synced: $label ×",
+                style = MonospaceMetric.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                color = NeonMagenta
+              )
+            }
+          }
+        }
+      }
+
+      SequencerPresetLibraryPanel(
+        presetQuery = presetQuery,
+        presetCategory = presetCategory,
+        laneAssignments = laneAssignments,
+        presetUndoSnapshot = presetUndoSnapshot,
+        onQueryChange = onPresetQueryChange,
+        onCategoryChange = onPresetCategoryChange,
+        onDropPresetToLane = onDropPresetToLane,
+        onApplyPresetToAllLanes = onApplyPresetToAllLanes,
+        onClearLane = onClearLane,
+        onClearAllLanes = onClearAllLanes,
+        onBlendStackToStyle = onBlendStackToStyle,
+        onUndoPresetDrop = onUndoPresetDrop,
+        onDismissUndo = onDismissPresetUndo,
+        presets = availablePresets,
+        deletedCustomPreset = deletedCustomPreset,
+        onOpenSaveCustomPreset = { showSaveCustomDialog = true },
+        onDeleteCustomPreset = onDeleteCustomPreset,
+        onUndoDeleteCustomPreset = onUndoDeleteCustomPreset,
+        onDismissDeleteCustomPreset = onDismissDeleteCustomPreset
+      )
+
+      HorizontalDivider(color = StudioBorder)
 
       // Horizontal Draggable 16-Section Timeline Strip
       Row(
@@ -229,7 +335,7 @@ fun TrackSequencerCard(
               )
 
               Text(
-                text = if (!section.isEnabled) "MUTED" else section.barOrderLabel,
+                text = if (!section.isEnabled) "MUTED" else "${section.barLength}b · #${section.barOrderLabel}",
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
                 color = if (!section.isEnabled) StudioMiss else TextMuted
               )
@@ -318,6 +424,43 @@ fun TrackSequencerCard(
                     text = if (selectedSection.isEnabled) "Active" else "Muted",
                     color = if (selectedSection.isEnabled) StudioWinner else StudioMiss,
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
+                  )
+                }
+              }
+            }
+
+            // Section Bar Length Controls (2 / 4 / 8 / 16 bars)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+              Text(
+                text = "SECTION LENGTH (BARS)",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = NeonPurple
+              )
+              FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+              ) {
+                TrackSequencerEngine.VALID_BAR_LENGTHS.forEach { bars ->
+                  val isCurrentBars = selectedSection.barLength == bars
+                  FilterChip(
+                    selected = isCurrentBars,
+                    onClick = { onSetBarLength(selectedSection.id, bars) },
+                    label = {
+                      Text(
+                        text = "$bars Bars",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
+                      )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                      selectedContainerColor = NeonPurpleContainer,
+                      selectedLabelColor = NeonPurple,
+                      containerColor = StudioCard,
+                      labelColor = TextSecondary
+                    ),
+                    modifier = Modifier
+                      .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                      .testTag("sequencer_bars_$bars")
                   )
                 }
               }
@@ -430,6 +573,22 @@ fun TrackSequencerCard(
         }
       }
     }
+  }
+
+  if (showSaveCustomDialog) {
+    val suggestedName = laneAssignments.values.firstOrNull()?.let { "${it.subgenreTag} Mix" }
+      ?: "$activeLane Custom"
+    SequencerCustomPresetDialog(
+      defaultName = suggestedName,
+      defaultBpm = effectiveBpm,
+      activeSectionCount = activeCount,
+      totalBars = totalBars,
+      onDismiss = { showSaveCustomDialog = false },
+      onSave = { name, category, bpm ->
+        onSaveCustomPreset(name, category, bpm)
+        showSaveCustomDialog = false
+      }
+    )
   }
 }
 
