@@ -34,8 +34,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ai.configureAppCheck
+import com.example.data.model.PromptExportSource
 import com.example.data.repository.HistoryImportMode
 import com.example.ui.components.GlobalConnectivityBanner
+import com.example.ui.components.PromptExportSheet
 import com.example.ui.components.StudioBottomBar
 import com.example.ui.components.StudioNavigationRail
 import com.example.ui.components.StudioSettingsDrawerSheet
@@ -78,6 +80,10 @@ fun MainAppContent(viewModel: MainViewModel) {
   var showOverflowSheet by rememberSaveable { mutableStateOf(false) }
   var showToolsSheet by rememberSaveable { mutableStateOf(false) }
   var showUnifiedBackupSheet by rememberSaveable { mutableStateOf(false) }
+  var showPromptExportSheet by rememberSaveable { mutableStateOf(false) }
+  var exportInitialSourceName by rememberSaveable { mutableStateOf(PromptExportSource.BUILD_BOXES.name) }
+  var pendingTxtExportContent by rememberSaveable { mutableStateOf("") }
+  var pendingTxtExportFilename by rememberSaveable { mutableStateOf("suno_v6_prompt.txt") }
 
   val exportFullBackupLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.CreateDocument("application/json")
@@ -95,6 +101,19 @@ fun MainAppContent(viewModel: MainViewModel) {
     }
   }
 
+  val exportPromptTxtLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.CreateDocument("text/plain")
+  ) { uri ->
+    if (uri != null) {
+      viewModel.exportPromptTextToUri(
+        context = context,
+        uri = uri,
+        content = pendingTxtExportContent,
+        filename = pendingTxtExportFilename
+      )
+    }
+  }
+
   val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
   val coroutineScope = rememberCoroutineScope()
 
@@ -107,6 +126,7 @@ fun MainAppContent(viewModel: MainViewModel) {
   BackHandler(enabled = showOverflowSheet) { showOverflowSheet = false }
   BackHandler(enabled = showToolsSheet) { showToolsSheet = false }
   BackHandler(enabled = showUnifiedBackupSheet) { showUnifiedBackupSheet = false }
+  BackHandler(enabled = showPromptExportSheet) { showPromptExportSheet = false }
 
   ModalNavigationDrawer(
     drawerState = drawerState,
@@ -139,6 +159,14 @@ fun MainAppContent(viewModel: MainViewModel) {
             onToolsClick = { showToolsSheet = true },
             onSettingsClick = {
               coroutineScope.launch { drawerState.open() }
+            },
+            onExportClick = {
+              exportInitialSourceName = if (currentTab == StudioTab.SIMPLE) {
+                PromptExportSource.SIMPLE_COMPOSER.name
+              } else {
+                PromptExportSource.BUILD_BOXES.name
+              }
+              showPromptExportSheet = true
             }
           )
         },
@@ -223,11 +251,25 @@ fun MainAppContent(viewModel: MainViewModel) {
                 StudioTab.ANALYZE -> AnalyzeScreen(viewModel)
                 StudioTab.STYLES -> StyleGeneratorScreen(viewModel, onOpenFullBackup = { showUnifiedBackupSheet = true })
                 StudioTab.LIBRARY -> LibraryScreen(viewModel, onOpenFullBackup = { showUnifiedBackupSheet = true })
-                StudioTab.BUILD -> BuildScreen(viewModel)
-                StudioTab.SIMPLE -> SimpleScreen(viewModel)
+                StudioTab.BUILD -> BuildScreen(
+                  viewModel = viewModel,
+                  onOpenExportSheet = {
+                    exportInitialSourceName = PromptExportSource.BUILD_BOXES.name
+                    showPromptExportSheet = true
+                  }
+                )
+                StudioTab.SIMPLE -> SimpleScreen(
+                  viewModel = viewModel,
+                  onOpenExportSheet = {
+                    exportInitialSourceName = PromptExportSource.SIMPLE_COMPOSER.name
+                    showPromptExportSheet = true
+                  }
+                )
                 StudioTab.LANES -> LanesScreen(viewModel)
                 StudioTab.TAKES -> TakesScreen(viewModel, onOpenFullBackup = { showUnifiedBackupSheet = true })
                 StudioTab.ADVISOR -> AdvisorScreen(viewModel)
+                StudioTab.TEMPLATE_PICKER -> TemplatePickerScreen(viewModel)
+                StudioTab.SESSIONS -> SavedSessionsScreen(viewModel)
               }
             }
           }
@@ -267,6 +309,21 @@ fun MainAppContent(viewModel: MainViewModel) {
         importFullBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
       },
       onDismiss = { showUnifiedBackupSheet = false }
+    )
+  }
+
+  if (showPromptExportSheet) {
+    val initialSource = PromptExportSource.entries.firstOrNull { it.name == exportInitialSourceName }
+      ?: PromptExportSource.BUILD_BOXES
+    PromptExportSheet(
+      viewModel = viewModel,
+      initialSource = initialSource,
+      onSaveTxtFile = { suggestedFilename, formattedText ->
+        pendingTxtExportFilename = suggestedFilename
+        pendingTxtExportContent = formattedText
+        exportPromptTxtLauncher.launch(suggestedFilename)
+      },
+      onDismiss = { showPromptExportSheet = false }
     )
   }
 

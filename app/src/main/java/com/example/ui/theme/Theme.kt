@@ -6,15 +6,18 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
 private val DarkColorScheme = darkColorScheme(
-  primary = AmberGold,
-  onPrimary = Color(0xFF1A1100),
-  primaryContainer = AmberContainer,
-  onPrimaryContainer = OnAmberContainer,
-  secondary = StudioCyan,
-  onSecondary = Color(0xFF002A36),
-  secondaryContainer = CyanContainer,
-  onSecondaryContainer = Color(0xFFBCEBFF),
-  tertiary = AmberGoldLight,
+  primary = NeonCyan,
+  onPrimary = Color(0xFF03141A),
+  primaryContainer = NeonCyanContainer,
+  onPrimaryContainer = OnNeonCyanContainer,
+  secondary = NeonMagenta,
+  onSecondary = Color(0xFF1A0412),
+  secondaryContainer = NeonMagentaContainer,
+  onSecondaryContainer = OnNeonMagentaContainer,
+  tertiary = NeonPurple,
+  onTertiary = Color(0xFF12062B),
+  tertiaryContainer = NeonPurpleContainer,
+  onTertiaryContainer = OnNeonPurpleContainer,
   background = StudioBg,
   onBackground = TextPrimary,
   surface = StudioSurface,
@@ -22,14 +25,14 @@ private val DarkColorScheme = darkColorScheme(
   surfaceVariant = StudioCard,
   onSurfaceVariant = TextSecondary,
   outline = StudioBorder,
-  outlineVariant = Color(0xFF1E232E)
+  outlineVariant = Color(0xFF1C2136)
 )
 
 @Composable
 fun BooDaBeatTheme(
   content: @Composable () -> Unit,
 ) {
-  // Enforce consistent high-performance studio console dark styling
+  // Enforce consistent high-contrast Neon Ghost Studio dark styling
   MaterialTheme(
     colorScheme = DarkColorScheme,
     typography = Typography,

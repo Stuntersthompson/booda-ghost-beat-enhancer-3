@@ -39,6 +39,8 @@ private fun tabIconAndLabel(tab: StudioTab): Pair<ImageVector, String> {
     StudioTab.LANES -> Pair(Icons.Default.ViewKanban, "Lanes")
     StudioTab.TAKES -> Pair(Icons.Default.Bookmarks, "Takes")
     StudioTab.ADVISOR -> Pair(Icons.Default.Security, "Advisor")
+    StudioTab.TEMPLATE_PICKER -> Pair(Icons.Default.DashboardCustomize, "Templates")
+    StudioTab.SESSIONS -> Pair(Icons.Default.History, "Sessions")
   }
 }
 
@@ -50,6 +52,8 @@ private val PRIMARY_COMPACT_TABS = listOf(
 )
 
 private val OVERFLOW_WORKSPACE_TABS = listOf(
+  StudioTab.TEMPLATE_PICKER to "Genre & style templates with live preview, mode filter & target selector",
+  StudioTab.SESSIONS to "Saved prompt sessions history — search, reopen, rename & delete",
   StudioTab.STYLES to "316+ curated & Bank Suno v6 style prompts + Recent 20",
   StudioTab.LIBRARY to "Categorized presets, Quick Templates & searchable prompt bank",
   StudioTab.TAKES to "Saved beat takes, PASS/MISS tracking & next-change notes",

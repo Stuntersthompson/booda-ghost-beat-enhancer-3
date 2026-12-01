@@ -19,12 +19,12 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.ui.theme.StudioBorder
+import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.StudioLogoCharcoal
 
 /**
- * Renders the pixel-faithful official BOODA GHOST BEATZ logo at its exact 302:246 aspect ratio
- * using ContentScale.Fit and charcoal padding—never cropping, stretching, or recoloring.
+ * Renders the tight-cropped Neon Ghost Studio emblem at its exact 1:1 square aspect ratio
+ * using ContentScale.Fit on a matching midnight backdrop with a subtle neon cyan edge border.
  */
 @Composable
 fun BrandLogoImage(
@@ -33,14 +33,14 @@ fun BrandLogoImage(
   framed: Boolean = true,
   modifier: Modifier = Modifier
 ) {
-  val shape = RoundedCornerShape(8.dp)
+  val shape = RoundedCornerShape(10.dp)
   val containerModifier = modifier
     .height(height)
-    .aspectRatio(302f / 246f)
+    .aspectRatio(1f)
     .clip(shape)
     .background(StudioLogoCharcoal)
     .let { base ->
-      if (framed) base.border(1.dp, StudioBorder, shape) else base
+      if (framed) base.border(1.dp, NeonCyan.copy(alpha = 0.45f), shape) else base
     }
     .semantics(mergeDescendants = true) {}
 
@@ -54,7 +54,7 @@ fun BrandLogoImage(
       contentScale = ContentScale.Fit,
       modifier = Modifier
         .fillMaxSize()
-        .padding(if (framed) 2.dp else 0.dp)
+        .padding(if (framed) 1.dp else 0.dp)
     )
   }
 }

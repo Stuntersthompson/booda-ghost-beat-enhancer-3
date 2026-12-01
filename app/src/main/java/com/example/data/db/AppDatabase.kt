@@ -8,6 +8,7 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.example.data.model.FavoritePromptEntity
 import com.example.data.model.PromptHistoryEntity
+import com.example.data.model.PromptSessionEntity
 import com.example.data.model.PromptTemplateEntity
 import com.example.data.model.TakeEntity
 
@@ -16,9 +17,10 @@ import com.example.data.model.TakeEntity
     TakeEntity::class,
     FavoritePromptEntity::class,
     PromptHistoryEntity::class,
-    PromptTemplateEntity::class
+    PromptTemplateEntity::class,
+    PromptSessionEntity::class
   ],
-  version = 5,
+  version = 6,
   exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -26,6 +28,7 @@ abstract class AppDatabase : RoomDatabase() {
   abstract fun favoritePromptDao(): FavoritePromptDao
   abstract fun promptHistoryDao(): PromptHistoryDao
   abstract fun promptTemplateDao(): PromptTemplateDao
+  abstract fun promptSessionDao(): PromptSessionDao
 
   companion object {
     @Volatile
@@ -111,6 +114,40 @@ abstract class AppDatabase : RoomDatabase() {
       }
     }
 
+    val MIGRATION_5_6 = object : Migration(5, 6) {
+      override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("""
+          CREATE TABLE IF NOT EXISTS prompt_sessions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+            title TEXT NOT NULL,
+            stylePrompt TEXT NOT NULL,
+            lyricsMap TEXT NOT NULL,
+            excludeText TEXT NOT NULL,
+            simplePrompt TEXT NOT NULL,
+            activeLane TEXT NOT NULL,
+            jobType TEXT NOT NULL,
+            variety INTEGER NOT NULL,
+            weirdness INTEGER NOT NULL,
+            styleInfluence INTEGER NOT NULL,
+            audioInfluence INTEGER NOT NULL,
+            bpmHint TEXT NOT NULL,
+            captureSource TEXT NOT NULL,
+            createdAt INTEGER NOT NULL,
+            updatedAt INTEGER NOT NULL
+          )
+        """.trimIndent())
+        db.execSQL(
+          "CREATE INDEX IF NOT EXISTS index_prompt_sessions_updatedAt ON prompt_sessions(updatedAt)"
+        )
+        db.execSQL(
+          "CREATE INDEX IF NOT EXISTS index_prompt_sessions_createdAt ON prompt_sessions(createdAt)"
+        )
+        db.execSQL(
+          "CREATE INDEX IF NOT EXISTS index_prompt_sessions_jobType ON prompt_sessions(jobType)"
+        )
+      }
+    }
+
     fun getDatabase(context: Context): AppDatabase {
       return INSTANCE ?: synchronized(this) {
         val instance = Room.databaseBuilder(
@@ -118,7 +155,13 @@ abstract class AppDatabase : RoomDatabase() {
           AppDatabase::class.java,
           "booda_beat.db"
         )
-          .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+          .addMigrations(
+            MIGRATION_1_2,
+            MIGRATION_2_3,
+            MIGRATION_3_4,
+            MIGRATION_4_5,
+            MIGRATION_5_6
+          )
           .build()
         INSTANCE = instance
         instance

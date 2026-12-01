@@ -11,10 +11,10 @@
             <solid android:color="@android:color/transparent" />
         </shape>
     </item>
-    <!-- 49dp x 40dp preserves 302:246 ratio with diagonal 63.25dp strictly inside the 66dp safe zone -->
+    <!-- 66dp x 66dp square preserves 1:1 ghost emblem inside the 66dp safe zone, blending seamlessly into #080A12 -->
     <item
-        android:width="49dp"
-        android:height="40dp"
-        android:drawable="@drawable/booda_official_logo"
+        android:width="66dp"
+        android:height="66dp"
+        android:drawable="@drawable/booda_launcher_foreground"
         android:gravity="center" />
 </layer-list>

@@ -586,7 +586,7 @@ private fun AudioErrorNoticeBanner(
 @Composable
 private fun AnalysisHonestNoticeBanner(note: String) {
   Surface(
-    color = Color(0x1FF5A524),
+    color = NeonCyan.copy(alpha = 0.12f),
     shape = RoundedCornerShape(10.dp),
     modifier = Modifier
       .fillMaxWidth()

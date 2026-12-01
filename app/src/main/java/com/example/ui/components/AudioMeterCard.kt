@@ -267,7 +267,7 @@ fun AudioMeterCard(
               color = when {
                 !hasKeyData -> StudioBg
                 analysis.keyClear -> Color(0x3310B981)
-                else -> Color(0x33F5A524)
+                else -> keyConfColor.copy(alpha = 0.20f)
               },
               shape = RoundedCornerShape(4.dp)
             ) {

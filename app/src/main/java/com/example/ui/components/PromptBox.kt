@@ -97,7 +97,7 @@ fun PromptBox(
           }
           if (isOverLimit || isAtCap || isNearCap) {
             Surface(
-              color = if (isOverLimit) Color(0x28EF4444) else Color(0x28F5A524),
+              color = if (isOverLimit) Color(0x28EF4444) else NeonCyanContainer,
               shape = RoundedCornerShape(6.dp)
             ) {
               Text(

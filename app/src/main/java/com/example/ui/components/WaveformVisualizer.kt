@@ -78,18 +78,18 @@ fun resolveLaneAccentColor(lane: String): Color? {
   if (lane.isBlank()) return null
   val lower = lane.lowercase()
   return when {
-    lower.contains("gospel") || lower.contains("soul") -> Color(0xFFFDE047) // Sanctuary Sunburst
-    lower.contains("drill") || lower.contains("grime") -> Color(0xFF38BDF8) // Ice Cyan
+    lower.contains("gospel") || lower.contains("soul") -> Color(0xFF67E8F9) // Luminous Ice Cyan
+    lower.contains("drill") || lower.contains("grime") -> Color(0xFF38BDF8) // Electric Sky Cyan
     lower.contains("phonk") || lower.contains("rage") || lower.contains("horror") ||
-      lower.contains("digicore") || lower.contains("tread") -> Color(0xFFFB923C) // Electric Coral-Amber
-    lower.contains("boom") || lower.contains("jazz") || lower.contains("east coast") -> Color(0xFFFBBF24) // Vintage Honey
+      lower.contains("digicore") || lower.contains("tread") -> Color(0xFFFB7185) // Hyper Coral-Magenta
+    lower.contains("boom") || lower.contains("jazz") || lower.contains("east coast") -> Color(0xFFC084FC) // Ultraviolet Orchid
     lower.contains("cloud") || lower.contains("plugg") || lower.contains("west coast") ||
-      lower.contains("g-funk") || lower.contains("trap soul") -> Color(0xFF2DD4BF) // Seafoam Cyan
+      lower.contains("g-funk") || lower.contains("trap soul") -> Color(0xFF2DD4BF) // Neon Seafoam Cyan
     lower.contains("afro") || lower.contains("latin") || lower.contains("amapiano") ||
-      lower.contains("bounce") || lower.contains("dmv") || lower.contains("jerk") -> Color(0xFF22D3EE) // Tropical Cyan
+      lower.contains("bounce") || lower.contains("dmv") || lower.contains("jerk") -> Color(0xFF22D3EE) // Electric Aqua
     lower.contains("trap") || lower.contains("south") || lower.contains("detroit") ||
       lower.contains("florida") || lower.contains("texas") || lower.contains("milwaukee") ||
-      lower.contains("jersey") || lower.contains("chopped") -> Color(0xFFFFB74D) // Warm Studio Amber
+      lower.contains("jersey") || lower.contains("chopped") -> Color(0xFFF472B6) // Neon Rose-Magenta
     else -> null
   }
 }

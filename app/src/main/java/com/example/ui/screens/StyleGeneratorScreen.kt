@@ -1132,8 +1132,8 @@ private fun highlightQueryMatches(text: String, query: String): AnnotatedString 
       if (foundIndex < 0) break
       builder.addStyle(
         style = SpanStyle(
-          background = Color(0x55F5A524),
-          color = AmberGoldLight,
+          background = NeonCyanContainer,
+          color = NeonCyanLight,
           fontWeight = FontWeight.Bold
         ),
         start = foundIndex,

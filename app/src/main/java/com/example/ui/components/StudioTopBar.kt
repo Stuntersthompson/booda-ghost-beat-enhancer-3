@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Handyman
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Settings
@@ -37,7 +38,8 @@ fun StudioTopBar(
   onJobTypeChanged: (JobType) -> Unit,
   onLaneClick: () -> Unit,
   onToolsClick: () -> Unit = {},
-  onSettingsClick: () -> Unit = {}
+  onSettingsClick: () -> Unit = {},
+  onExportClick: () -> Unit = {}
 ) {
   Surface(
     color = StudioSurface,
@@ -67,7 +69,7 @@ fun StudioTopBar(
         ) {
           BrandLogoImage(
             height = 44.dp,
-            contentDescription = "BooDa Beat Enhancer official logo",
+            contentDescription = "BooDa Beat Enhancer neon ghost logo",
             framed = true,
             modifier = Modifier.testTag("app_header_logo")
           )
@@ -128,53 +130,98 @@ fun StudioTopBar(
         }
       }
 
-      // Row 2: Active Lane Selector Chip + Route Mode Selector
+      // Row 2: Active Lane Selector Chip + Export .txt Handoff Action
       Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.Start),
         verticalAlignment = Alignment.CenterVertically
       ) {
         Text(
           text = "ACTIVE LANE",
           style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
-          color = TextMuted
+          color = TextMuted,
+          maxLines = 1,
+          softWrap = false
         )
 
-        Surface(
-          color = StudioCardElevated,
-          shape = RoundedCornerShape(12.dp),
-          modifier = Modifier
-            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .clickable { onLaneClick() }
-            .border(1.dp, StudioBorder, RoundedCornerShape(12.dp))
-            .semantics {
-              role = Role.Button
-              contentDescription = "Active lane $activeLane. Tap to switch subgenre lane"
-            }
-            .testTag("active_lane_chip")
+        Row(
+          modifier = Modifier.weight(1f),
+          horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+          verticalAlignment = Alignment.CenterVertically
         ) {
-          Row(
+          Surface(
+            color = StudioCardElevated,
+            shape = RoundedCornerShape(12.dp),
             modifier = Modifier
-              .widthIn(min = 120.dp, max = 230.dp)
-              .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center
+              .weight(1f, fill = false)
+              .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+              .clip(RoundedCornerShape(12.dp))
+              .clickable { onLaneClick() }
+              .border(1.dp, StudioBorder, RoundedCornerShape(12.dp))
+              .semantics {
+                role = Role.Button
+                contentDescription = "Active lane $activeLane. Tap to switch subgenre lane"
+              }
+              .testTag("active_lane_chip")
           ) {
-            Icon(
-              imageVector = Icons.Default.Tune,
-              contentDescription = null,
-              tint = StudioCyan,
-              modifier = Modifier.size(14.dp)
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(
-              text = activeLane,
-              style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-              color = TextPrimary,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis
-            )
+            Row(
+              modifier = Modifier
+                .widthIn(min = 96.dp, max = 185.dp)
+                .padding(horizontal = 10.dp, vertical = 10.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.Center
+            ) {
+              Icon(
+                imageVector = Icons.Default.Tune,
+                contentDescription = null,
+                tint = StudioCyan,
+                modifier = Modifier.size(14.dp)
+              )
+              Spacer(modifier = Modifier.width(6.dp))
+              Text(
+                text = activeLane,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                color = TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+              )
+            }
+          }
+
+          Surface(
+            color = AmberContainer,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+              .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+              .clip(RoundedCornerShape(12.dp))
+              .clickable { onExportClick() }
+              .border(1.dp, AmberGold.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+              .semantics {
+                role = Role.Button
+                contentDescription = "Export finalized Suno v6 prompt as .txt or copy to clipboard"
+              }
+              .testTag("action_header_export_prompt")
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.Center
+            ) {
+              Icon(
+                imageVector = Icons.Default.Description,
+                contentDescription = null,
+                tint = AmberGold,
+                modifier = Modifier.size(15.dp)
+              )
+              Spacer(modifier = Modifier.width(5.dp))
+              Text(
+                text = "Export",
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                color = AmberGold,
+                maxLines = 1,
+                softWrap = false
+              )
+            }
           }
         }
       }

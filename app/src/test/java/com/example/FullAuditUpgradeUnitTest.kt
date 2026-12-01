@@ -13,10 +13,14 @@ import com.example.data.model.ExpandedLibraryCatalog
 import com.example.data.model.JobType
 import com.example.data.model.LOCK_LINE
 import com.example.data.model.LYRICS_LIMIT
+import com.example.data.model.PromptExportFormat
+import com.example.data.model.PromptExportSnapshot
+import com.example.data.model.PromptExportSource
 import com.example.data.model.STYLE_LIMIT
 import com.example.data.model.StructureArchetype
 import com.example.data.model.SunoComplianceAuditor
 import com.example.data.model.SunoEngineeringBlueprintCatalog
+import com.example.data.model.SunoPromptExportFormatter
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -308,5 +312,84 @@ class FullAuditUpgradeUnitTest {
     )
     assertEquals("Kept custom trap sound", mergedStruct.stylePrompt)
     assertTrue(mergedStruct.lyricsMap.trimEnd().endsWith("[End]"))
+  }
+
+  @Test
+  fun suno_prompt_export_formatter_builds_suno_ready_and_full_session_txt_and_safe_filenames() {
+    val snapshot = PromptExportSnapshot(
+      jobType = JobType.PRESERVE,
+      activeLane = "Memphis phonk / dark trap",
+      stylePrompt = "$LOCK_LINE. Dark cowbell phonk bounce, saturated 808 sub, 132 BPM.",
+      excludeText = "pop vocals, clean acoustic guitars",
+      lyricsMap = "[Instrumental]\n[Intro]\n[Drop]\n[Outro]\n[End]",
+      simplePrompt = "$LOCK_LINE. Dark cowbell phonk bounce, 132 BPM.\n\n[Instrumental]\n[Intro]\n[Drop]\n[End]",
+      variety = 0,
+      weirdness = 24,
+      styleInfluence = 72,
+      audioInfluence = 82,
+      measuredBpm = 132,
+      measuredKey = "G minor"
+    )
+
+    val sunoReadyBuild = SunoPromptExportFormatter.formatDocument(
+      snapshot = snapshot,
+      source = PromptExportSource.BUILD_BOXES,
+      format = PromptExportFormat.SUNO_READY,
+      generatedAtLabel = "2026-11-21 17:15"
+    )
+    assertTrue(sunoReadyBuild.contains("[STYLE OF MUSIC]"))
+    assertTrue(sunoReadyBuild.contains("[EXCLUDE STYLES]"))
+    assertTrue(sunoReadyBuild.contains("[LYRICS / STRUCTURE MAP]"))
+    assertTrue(sunoReadyBuild.contains(LOCK_LINE))
+    assertFalse(sunoReadyBuild.contains("Sliders:"))
+
+    val fullSessionBuild = SunoPromptExportFormatter.formatDocument(
+      snapshot = snapshot,
+      source = PromptExportSource.BUILD_BOXES,
+      format = PromptExportFormat.FULL_SESSION,
+      generatedAtLabel = "2026-11-21 17:15"
+    )
+    assertTrue(fullSessionBuild.contains("Model: Model v6"))
+    assertTrue(fullSessionBuild.contains("Measured Audio: 132 BPM · G minor"))
+    assertTrue(fullSessionBuild.contains("Variety 0 | Weirdness 24 | Style Influence 72 | Audio Influence 82"))
+    assertTrue(fullSessionBuild.contains("Suno v6 Compliance: PASS"))
+    assertTrue(fullSessionBuild.contains("[STYLE OF MUSIC]"))
+
+    val simpleReady = SunoPromptExportFormatter.formatDocument(
+      snapshot = snapshot,
+      source = PromptExportSource.SIMPLE_COMPOSER,
+      format = PromptExportFormat.SUNO_READY,
+      generatedAtLabel = "2026-11-21 17:15"
+    )
+    assertTrue(simpleReady.contains("[SIMPLE ALL-IN-ONE PROMPT]"))
+    assertTrue(simpleReady.contains("[End]"))
+
+    val extractedHeader = SunoPromptExportFormatter.extractSimpleStyleHeader(snapshot.simplePrompt)
+    assertEquals("$LOCK_LINE. Dark cowbell phonk bounce, 132 BPM.", extractedHeader)
+
+    val buildFilename = SunoPromptExportFormatter.buildSafeFilename(
+      activeLane = snapshot.activeLane,
+      jobType = JobType.PRESERVE,
+      measuredBpm = 132,
+      source = PromptExportSource.BUILD_BOXES
+    )
+    assertEquals("memphis_phonk_dark_trap_132bpm_preserve.txt", buildFilename)
+
+    val simpleFilename = SunoPromptExportFormatter.buildSafeFilename(
+      activeLane = "Trap",
+      jobType = JobType.ORIGINAL,
+      measuredBpm = null,
+      source = PromptExportSource.SIMPLE_COMPOSER
+    )
+    assertEquals("trap_create_simple.txt", simpleFilename)
+
+    assertEquals(
+      "my_custom_beat.txt",
+      SunoPromptExportFormatter.ensureTxtExtension("my/custom:beat", "fallback.txt")
+    )
+    assertEquals(
+      "custom_take.txt",
+      SunoPromptExportFormatter.ensureTxtExtension("custom_take.TXT", "fallback.txt")
+    )
   }
 }

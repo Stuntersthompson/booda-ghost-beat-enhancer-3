@@ -58,13 +58,15 @@ class BrandLogoRobolectricTest {
     val options = BitmapFactory.Options().apply { inScaled = false }
     val bitmap = BitmapFactory.decodeResource(context.resources, R.drawable.booda_official_logo, options)
     assertNotNull("booda_official_logo must decode cleanly", bitmap)
-    assertEquals("Original source width must remain 302px", 302, bitmap.width)
-    assertEquals("Original source height must remain 246px", 246, bitmap.height)
+    assertEquals("Cropped neon ghost logo width must be 512px", 512, bitmap.width)
+    assertEquals("Cropped neon ghost logo height must be 512px", 512, bitmap.height)
+    // Corner pixel matches deep midnight #080A12 so bottom-right watermark & margins are completely removed
+    assertEquals("Corner pixel must match midnight #080A12 background", 0xFF080A12.toInt(), bitmap.getPixel(510, 510))
 
     val fgBitmap = BitmapFactory.decodeResource(context.resources, R.drawable.booda_launcher_foreground, options)
     assertNotNull("booda_launcher_foreground must decode cleanly", fgBitmap)
-    assertEquals("Foreground canvas should be square padded 302x302", 302, fgBitmap.width)
-    assertEquals("Foreground canvas should be square padded 302x302", 302, fgBitmap.height)
+    assertEquals("Foreground canvas should be square 512x512", 512, fgBitmap.width)
+    assertEquals("Foreground canvas should be square 512x512", 512, fgBitmap.height)
 
     assertNotNull(context.getDrawable(R.drawable.ic_launcher_foreground))
     assertNotNull(context.getDrawable(R.drawable.ic_launcher_background))
@@ -126,11 +128,10 @@ class BrandLogoRobolectricTest {
     val logoNode = composeTestRule.onNodeWithTag("app_header_logo")
     logoNode.assertIsDisplayed()
     logoNode.assertHeightIsEqualTo(44.dp)
-    // 44dp * (302 / 246) ≈ 54.02dp
-    logoNode.assertWidthIsAtLeast(53.dp)
+    logoNode.assertWidthIsAtLeast(43.dp)
     val bounds = logoNode.fetchSemanticsNode().boundsInRoot
     val ratio = bounds.width / bounds.height
-    assertTrue("Header logo ratio ($ratio) should match 302:246", abs(ratio - (302f / 246f)) < 0.05f)
+    assertTrue("Header logo ratio ($ratio) should match 1:1 square", abs(ratio - 1f) < 0.05f)
 
     val cd = logoNode.fetchSemanticsNode().config[SemanticsProperties.ContentDescription].joinToString()
     assertTrue("Header logo must expose accessibility description", cd.contains("logo", ignoreCase = true))

@@ -151,8 +151,8 @@ fun BeatIntensityCanvasMeter(
         }
         val statusBg = when {
           snapshot.isMeasuredAudioSpectrum -> Color(0x2210B981)
-          snapshot.audioDriven -> Color(0x2200D2FF)
-          else -> Color(0x22F5A524)
+          snapshot.audioDriven -> NeonMagenta.copy(alpha = 0.14f)
+          else -> NeonCyan.copy(alpha = 0.14f)
         }
         val statusTint = when {
           snapshot.isMeasuredAudioSpectrum -> StudioWinner

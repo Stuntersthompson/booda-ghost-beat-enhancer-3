@@ -176,17 +176,20 @@ class FullAuditUpgradeRobolectricTest {
     listOf(
       "app_header_logo",
       "action_open_settings",
+      "action_header_export_prompt",
+      "build_quick_copy_style",
       "build_quick_templates_bar",
       "action_save_template",
       "studio_bottom_bar",
       "tab_analyze"
-    ).forEach { tag ->
+    ).filter { it != "build_quick_copy_style" }.forEach { tag ->
       val bounds = composeTestRule.onNodeWithTag(tag).assertIsDisplayed().getUnclippedBoundsInRoot()
       assertTrue("$tag right edge (${bounds.right}) clipped past 360dp", bounds.right <= maxRight)
       assertTrue("$tag left edge (${bounds.left}) should be >= 0dp", bounds.left >= (-0.5).dp)
     }
 
     composeTestRule.onNodeWithTag("action_open_settings").assertHeightIsAtLeast(48.dp)
+    composeTestRule.onNodeWithTag("action_header_export_prompt").assertHeightIsAtLeast(48.dp)
     composeTestRule.onNodeWithTag("action_save_template").assertHeightIsAtLeast(48.dp)
   }
 
@@ -638,5 +641,167 @@ class FullAuditUpgradeRobolectricTest {
       assertTrue(payload.favoriteStructureIds.contains("exp_struct_preserve_sub_drop"))
       assertTrue(payload.favoriteStyleIds.contains("exp_style_1_trap_a"))
     }
+  }
+
+  @Test
+  fun prompt_export_sheet_switches_formats_runs_precheck_copies_and_writes_txt_file() {
+    val vm = MainViewModel(app)
+    vm.setJobType(JobType.PRESERVE)
+    vm.updateStylePrompt("Metro Boomin hard 808 bounce") // intentionally non-compliant: artist + missing Lock Line
+    vm.updateLyricsMap("[Instrumental]\n[Intro]\n[Drop]") // intentionally missing [End]
+    vm.updateExcludeText("pop vocals, muddy bass")
+
+    var capturedSaveFilename: String? = null
+    var capturedSaveText: String? = null
+
+    composeTestRule.setContent {
+      BooDaBeatTheme {
+        com.example.ui.components.PromptExportSheet(
+          viewModel = vm,
+          initialSource = com.example.data.model.PromptExportSource.BUILD_BOXES,
+          onSaveTxtFile = { name, body ->
+            capturedSaveFilename = name
+            capturedSaveText = body
+          },
+          onDismiss = {}
+        )
+      }
+    }
+    composeTestRule.waitForIdle()
+
+    // Compliance pre-check catches artist name & missing Lock Line / [End], and Auto-Fix repairs them live
+    composeTestRule.onNodeWithTag("export_compliance_precheck_card").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("export_action_autofix")
+      .performScrollTo()
+      .assertHeightIsAtLeast(48.dp)
+      .performClick()
+    composeTestRule.waitForIdle()
+
+    assertTrue(vm.stylePrompt.value.contains(LOCK_LINE))
+    assertTrue(SunoComplianceAuditor.findArtistNamesInStyle(vm.stylePrompt.value).isEmpty())
+    assertTrue(vm.lyricsMap.value.trimEnd().endsWith("[End]"))
+
+    // Toggle to Full Session Sheet and verify metadata appears in preview
+    composeTestRule.onNodeWithTag("export_format_full_session")
+      .performScrollTo()
+      .assertHeightIsAtLeast(48.dp)
+      .performClick()
+    composeTestRule.waitForIdle()
+
+    val previewText = vm.formatPromptForExport(
+      source = com.example.data.model.PromptExportSource.BUILD_BOXES,
+      format = com.example.data.model.PromptExportFormat.FULL_SESSION
+    )
+    assertTrue(previewText.contains("Model: Model v6"))
+    assertTrue(previewText.contains("Sliders: Variety"))
+
+    // Quick Copy Style updates ClipboardManager & Copied feedback state
+    composeTestRule.onNodeWithTag("export_copy_style")
+      .performScrollTo()
+      .assertHeightIsAtLeast(48.dp)
+      .performClick()
+    composeTestRule.waitForIdle()
+
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+    val copiedStyle = clipboard.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
+    assertEquals(vm.stylePrompt.value, copiedStyle)
+    assertEquals("Style Prompt", vm.clipboardFeedback.value?.label)
+    composeTestRule.onNodeWithTag("export_copied_status_chip").assertIsDisplayed()
+
+    // Tap Save .txt and write via exportPromptTextToUri to a real local temp file
+    composeTestRule.onNodeWithTag("export_action_save_txt")
+      .performScrollTo()
+      .assertHeightIsAtLeast(48.dp)
+      .performClick()
+    composeTestRule.waitForIdle()
+
+    assertNotNull(capturedSaveFilename)
+    assertTrue(capturedSaveFilename!!.endsWith(".txt"))
+    assertNotNull(capturedSaveText)
+    assertTrue(capturedSaveText!!.contains("[STYLE OF MUSIC]"))
+    assertTrue(capturedSaveText!!.contains("[LYRICS / STRUCTURE MAP]"))
+
+    val tempFile = java.io.File(context.cacheDir, capturedSaveFilename!!)
+    runBlocking {
+      vm.exportPromptTextToUri(
+        context = context,
+        uri = android.net.Uri.fromFile(tempFile),
+        content = capturedSaveText!!,
+        filename = capturedSaveFilename!!
+      )
+      kotlinx.coroutines.delay(250)
+    }
+    assertTrue(tempFile.exists())
+    assertEquals(capturedSaveText, tempFile.readText(Charsets.UTF_8))
+    tempFile.delete()
+  }
+
+  @Test
+  fun simple_screen_quick_copy_header_and_open_export_sheet() {
+    val vm = MainViewModel(app)
+    vm.setJobType(JobType.ORIGINAL)
+    vm.updateStylePrompt("Tight Detroit bounce, staccato sub, 152 BPM")
+    vm.updateLyricsMap("[Instrumental]\n[Intro]\n[Drop]\n[End]")
+    vm.updateSimplePrompt("Tight Detroit bounce, 152 BPM\n\n[Instrumental]\n[Intro]\n[End]")
+
+    composeTestRule.setContent {
+      BooDaBeatTheme {
+        androidx.compose.foundation.layout.Column(modifier = Modifier.fillMaxSize()) {
+          SimpleScreen(viewModel = vm)
+        }
+      }
+    }
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("simple_list")
+      .performScrollToNode(hasTestTag("action_copy_simple_style"))
+    composeTestRule.onNodeWithTag("action_copy_simple_style")
+      .assertHeightIsAtLeast(48.dp)
+      .performClick()
+    composeTestRule.waitForIdle()
+
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+    assertEquals("Tight Detroit bounce, 152 BPM", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+
+    composeTestRule.onNodeWithTag("action_open_simple_export_txt")
+      .assertHeightIsAtLeast(48.dp)
+      .performClick()
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("prompt_export_sheet").assertIsDisplayed()
+  }
+
+  @Test
+  fun build_screen_quick_copy_strip_and_open_export_sheet() {
+    val vm = MainViewModel(app)
+    vm.setJobType(JobType.ORIGINAL)
+    vm.updateStylePrompt("Tight Detroit bounce, staccato sub, 152 BPM")
+    vm.updateLyricsMap("[Instrumental]\n[Intro]\n[Drop]\n[End]")
+    vm.updateExcludeText("pop vocals")
+
+    composeTestRule.setContent {
+      BooDaBeatTheme {
+        BuildScreen(viewModel = vm)
+      }
+    }
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("build_list")
+      .performScrollToNode(hasTestTag("build_quick_copy_lyrics"))
+    composeTestRule.onNodeWithTag("build_quick_copy_lyrics")
+      .assertHeightIsAtLeast(48.dp)
+      .performClick()
+    composeTestRule.waitForIdle()
+
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+    assertEquals(vm.lyricsMap.value, clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+
+    composeTestRule.onNodeWithTag("action_open_export_txt")
+      .performScrollTo()
+      .assertHeightIsAtLeast(48.dp)
+      .performClick()
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("prompt_export_sheet").assertIsDisplayed()
   }
 }

@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -42,12 +43,14 @@ import com.example.ui.components.BlueprintCustomizerSheet
 import com.example.ui.components.BlueprintLibraryPickerModal
 import com.example.ui.components.CompactWaveformMeter
 import com.example.ui.components.PromptBox
+import com.example.ui.components.PromptExportSheet
 import com.example.ui.components.QuickTemplatesBar
 import com.example.ui.components.RecentPromptsHistoryCard
 import com.example.ui.components.SaveTemplateDialog
 import com.example.ui.components.SettingsCardView
 import com.example.ui.components.StructuresPickerSheet
 import com.example.ui.components.SunoPromptWorkstation
+import com.example.ui.components.TrackSequencerCard
 import com.example.ui.theme.*
 import com.example.viewmodel.MainViewModel
 import com.example.viewmodel.RandomizeScope
@@ -55,7 +58,10 @@ import com.example.viewmodel.StudioTab
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun BuildScreen(viewModel: MainViewModel) {
+fun BuildScreen(
+  viewModel: MainViewModel,
+  onOpenExportSheet: (() -> Unit)? = null
+) {
   val context = LocalContext.current
   val jobType by viewModel.jobType.collectAsStateWithLifecycle()
   val activeLane by viewModel.activeLane.collectAsStateWithLifecycle()
@@ -96,14 +102,23 @@ fun BuildScreen(viewModel: MainViewModel) {
   val blueprintUndoSnapshot by viewModel.blueprintUndoSnapshot.collectAsStateWithLifecycle()
   val structureUndoSnapshot by viewModel.structureUndoSnapshot.collectAsStateWithLifecycle()
   val favoriteStructureIds by viewModel.favoriteStructureIds.collectAsStateWithLifecycle()
+  val clipboardFeedback by viewModel.clipboardFeedback.collectAsStateWithLifecycle()
+  val templatePickerUndoSnapshot by viewModel.templatePickerUndoSnapshot.collectAsStateWithLifecycle()
+  val sequencerSections by viewModel.sequencerSections.collectAsStateWithLifecycle()
+  val selectedSequencerSectionId by viewModel.selectedSequencerSectionId.collectAsStateWithLifecycle()
   val unifiedStructures = remember(viewModel.bankRepo.isLoaded) {
     viewModel.bankRepo.getAllUnifiedStructures()
   }
 
   var showSaveModal by rememberSaveable { mutableStateOf(false) }
+  var showSaveSessionModal by rememberSaveable { mutableStateOf(false) }
+  var sessionTitleInput by rememberSaveable { mutableStateOf("") }
   var showSaveTemplateModal by rememberSaveable { mutableStateOf(false) }
   var showBlueprintPicker by rememberSaveable { mutableStateOf(false) }
   var showStructuresPicker by rememberSaveable { mutableStateOf(false) }
+  var showLocalExportSheet by rememberSaveable { mutableStateOf(false) }
+  var pendingLocalExportText by rememberSaveable { mutableStateOf("") }
+  var pendingLocalExportFilename by rememberSaveable { mutableStateOf("suno_v6_prompt.txt") }
   var selectedBlueprintForCustomizer by remember { mutableStateOf<SunoEngineeringBlueprint?>(null) }
   var showSlotCustomizerModal by rememberSaveable { mutableStateOf(false) }
   var customSlotIndex by rememberSaveable { mutableIntStateOf(0) }
@@ -117,6 +132,21 @@ fun BuildScreen(viewModel: MainViewModel) {
   var pendingExportIncludeSnapshot by rememberSaveable { mutableStateOf(true) }
   var pendingImportMode by rememberSaveable { mutableStateOf(HistoryImportMode.MERGE) }
   var pendingImportRestoreSnapshot by rememberSaveable { mutableStateOf(true) }
+
+  val localExportTxtLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.CreateDocument("text/plain")
+  ) { uri: Uri? ->
+    if (uri != null) {
+      viewModel.exportPromptTextToUri(
+        context = context,
+        uri = uri,
+        content = pendingLocalExportText,
+        filename = pendingLocalExportFilename
+      )
+    }
+  }
+
+  BackHandler(enabled = showLocalExportSheet) { showLocalExportSheet = false }
 
   val exportHistoryLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.CreateDocument("application/json")
@@ -547,6 +577,46 @@ fun BuildScreen(viewModel: MainViewModel) {
           }
         }
       }
+
+      templatePickerUndoSnapshot?.let { snap ->
+        Surface(
+          color = StudioCardElevated,
+          shape = RoundedCornerShape(10.dp),
+          modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, NeonMagenta.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
+            .testTag("build_template_undo_banner")
+        ) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Text(
+              text = "Loaded template '${snap.templateTitle}'",
+              style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+              color = NeonMagenta,
+              modifier = Modifier.weight(1f)
+            )
+            TextButton(
+              onClick = { viewModel.undoGenreTemplateApply(context) },
+              modifier = Modifier
+                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                .testTag("action_undo_template_apply_in_build")
+            ) {
+              Text("Undo", color = NeonCyan, fontWeight = FontWeight.Bold)
+            }
+            IconButton(
+              onClick = { viewModel.dismissGenreTemplateUndo() },
+              modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            ) {
+              Icon(Icons.Default.Close, contentDescription = "Dismiss template apply notice", tint = TextMuted, modifier = Modifier.size(16.dp))
+            }
+          }
+        }
+      }
     }
   }
 
@@ -814,6 +884,59 @@ fun BuildScreen(viewModel: MainViewModel) {
           )
         }
       }
+
+      FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+      ) {
+        OutlinedButton(
+          onClick = { viewModel.setTab(StudioTab.TEMPLATE_PICKER) },
+          border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.65f)),
+          shape = RoundedCornerShape(8.dp),
+          contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+          modifier = Modifier
+            .weight(1f)
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .testTag("build_shortcut_templates")
+        ) {
+          Icon(Icons.Default.DashboardCustomize, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(15.dp))
+          Spacer(modifier = Modifier.width(5.dp))
+          Text("Genre Templates", color = NeonCyan, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), maxLines = 1, softWrap = false)
+        }
+
+        OutlinedButton(
+          onClick = { viewModel.setTab(StudioTab.SESSIONS) },
+          border = BorderStroke(1.dp, NeonPurple.copy(alpha = 0.65f)),
+          shape = RoundedCornerShape(8.dp),
+          contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+          modifier = Modifier
+            .weight(1f)
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .testTag("build_shortcut_sessions")
+        ) {
+          Icon(Icons.Default.History, contentDescription = null, tint = NeonPurple, modifier = Modifier.size(15.dp))
+          Spacer(modifier = Modifier.width(5.dp))
+          Text("Saved Sessions", color = NeonPurple, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), maxLines = 1, softWrap = false)
+        }
+
+        OutlinedButton(
+          onClick = {
+            sessionTitleInput = ""
+            showSaveSessionModal = true
+          },
+          border = BorderStroke(1.dp, NeonMagenta.copy(alpha = 0.7f)),
+          shape = RoundedCornerShape(8.dp),
+          contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+          modifier = Modifier
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .testTag("build_shortcut_save_session")
+        ) {
+          Icon(Icons.Default.Save, contentDescription = null, tint = NeonMagenta, modifier = Modifier.size(15.dp))
+          Spacer(modifier = Modifier.width(5.dp))
+          Text("Save Session", color = NeonMagenta, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), maxLines = 1, softWrap = false)
+        }
+      }
     }
   }
 
@@ -898,41 +1021,190 @@ fun BuildScreen(viewModel: MainViewModel) {
     }
   }
 
+  val openExportWorkflow = {
+    if (onOpenExportSheet != null) {
+      onOpenExportSheet.invoke()
+    } else {
+      showLocalExportSheet = true
+    }
+  }
+
   val bundleActionButtons: @Composable () -> Unit = {
-    Row(
+    Column(
       modifier = Modifier.fillMaxWidth(),
-      horizontalArrangement = Arrangement.spacedBy(10.dp)
+      verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-      Button(
-        onClick = { viewModel.copyFullBundle(context) },
-        colors = ButtonDefaults.buttonColors(containerColor = AmberGold),
-        shape = RoundedCornerShape(10.dp),
-        modifier = Modifier
-          .weight(1.3f)
-          .defaultMinSize(minHeight = 48.dp)
-          .testTag("action_copy_bundle")
+      FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
       ) {
-        Icon(Icons.Default.ContentCopy, contentDescription = null, tint = Color.Black)
-        Spacer(modifier = Modifier.width(8.dp))
-        Text("Copy Bundle", style = MaterialTheme.typography.titleMedium, color = Color.Black)
+        val bundleCopied = clipboardFeedback?.label == "Suno Prompt Bundle"
+        Button(
+          onClick = { viewModel.copyFullBundle(context) },
+          colors = ButtonDefaults.buttonColors(containerColor = if (bundleCopied) StudioWinner else AmberGold),
+          shape = RoundedCornerShape(10.dp),
+          modifier = Modifier
+            .weight(1.25f)
+            .defaultMinSize(minWidth = 112.dp, minHeight = 48.dp)
+            .testTag("action_copy_bundle")
+        ) {
+          Icon(
+            imageVector = if (bundleCopied) Icons.Default.CheckCircle else Icons.Default.ContentCopy,
+            contentDescription = null,
+            tint = Color.Black,
+            modifier = Modifier.size(18.dp)
+          )
+          Spacer(modifier = Modifier.width(6.dp))
+          Text(
+            text = if (bundleCopied) "Bundle Copied ✓" else "Copy Bundle",
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Black),
+            color = Color.Black,
+            maxLines = 1,
+            softWrap = false
+          )
+        }
+
+        OutlinedButton(
+          onClick = openExportWorkflow,
+          shape = RoundedCornerShape(10.dp),
+          border = BorderStroke(1.dp, AmberGold.copy(alpha = 0.7f)),
+          colors = ButtonDefaults.outlinedButtonColors(containerColor = StudioCardElevated),
+          modifier = Modifier
+            .weight(1f)
+            .defaultMinSize(minWidth = 104.dp, minHeight = 48.dp)
+            .semantics { contentDescription = "Preview, share, or save finalized Suno v6 prompt as .txt file" }
+            .testTag("action_open_export_txt")
+        ) {
+          Icon(Icons.Default.Description, contentDescription = null, tint = AmberGold, modifier = Modifier.size(18.dp))
+          Spacer(modifier = Modifier.width(6.dp))
+          Text(
+            text = "Export .txt",
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+            color = AmberGold,
+            maxLines = 1,
+            softWrap = false
+          )
+        }
+
+        Button(
+          onClick = {
+            takeNameInput = "$activeLane Take"
+            beatTitleInput = audioAnalysis?.fileName ?: ""
+            showSaveModal = true
+          },
+          colors = ButtonDefaults.buttonColors(containerColor = StudioCyan),
+          shape = RoundedCornerShape(10.dp),
+          modifier = Modifier
+            .weight(0.95f)
+            .defaultMinSize(minWidth = 104.dp, minHeight = 48.dp)
+            .testTag("action_save_take")
+        ) {
+          Icon(Icons.Default.BookmarkAdd, contentDescription = null, tint = Color.Black, modifier = Modifier.size(18.dp))
+          Spacer(modifier = Modifier.width(6.dp))
+          Text(
+            text = "Save Take",
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Black),
+            color = Color.Black,
+            maxLines = 1,
+            softWrap = false
+          )
+        }
       }
 
-      Button(
-        onClick = {
-          takeNameInput = "$activeLane Take"
-          beatTitleInput = audioAnalysis?.fileName ?: ""
-          showSaveModal = true
-        },
-        colors = ButtonDefaults.buttonColors(containerColor = StudioCyan),
-        shape = RoundedCornerShape(10.dp),
-        modifier = Modifier
-          .weight(1f)
-          .defaultMinSize(minHeight = 48.dp)
-          .testTag("action_save_take")
+      // Quick Copy & Compliance Strip
+      FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
       ) {
-        Icon(Icons.Default.BookmarkAdd, contentDescription = null, tint = Color.Black)
-        Spacer(modifier = Modifier.width(6.dp))
-        Text("Save Take", style = MaterialTheme.typography.titleMedium, color = Color.Black)
+        val styleCopied = clipboardFeedback?.label == "Style Prompt"
+        val lyricsCopied = clipboardFeedback?.label == "Lyrics Map"
+        val excludeCopied = clipboardFeedback?.label == "Exclude Styles"
+
+        OutlinedButton(
+          onClick = { viewModel.copyToClipboard(context, "Style Prompt", stylePrompt) },
+          shape = RoundedCornerShape(8.dp),
+          border = BorderStroke(1.dp, if (styleCopied) StudioWinner else StudioBorder),
+          colors = ButtonDefaults.outlinedButtonColors(
+            containerColor = if (styleCopied) Color(0x1810B981) else StudioCard
+          ),
+          contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+          modifier = Modifier
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .testTag("build_quick_copy_style")
+        ) {
+          Icon(
+            imageVector = if (styleCopied) Icons.Default.CheckCircle else Icons.Default.ContentCopy,
+            contentDescription = null,
+            tint = if (styleCopied) StudioWinner else StudioCyan,
+            modifier = Modifier.size(14.dp)
+          )
+          Spacer(modifier = Modifier.width(4.dp))
+          Text(
+            text = if (styleCopied) "Style ✓" else "Copy Style",
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+            color = if (styleCopied) StudioWinner else TextPrimary,
+            maxLines = 1,
+            softWrap = false
+          )
+        }
+
+        OutlinedButton(
+          onClick = { viewModel.copyToClipboard(context, "Lyrics Map", lyricsMap) },
+          shape = RoundedCornerShape(8.dp),
+          border = BorderStroke(1.dp, if (lyricsCopied) StudioWinner else StudioBorder),
+          colors = ButtonDefaults.outlinedButtonColors(
+            containerColor = if (lyricsCopied) Color(0x1810B981) else StudioCard
+          ),
+          contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+          modifier = Modifier
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .testTag("build_quick_copy_lyrics")
+        ) {
+          Icon(
+            imageVector = if (lyricsCopied) Icons.Default.CheckCircle else Icons.Default.ContentCopy,
+            contentDescription = null,
+            tint = if (lyricsCopied) StudioWinner else StudioCyan,
+            modifier = Modifier.size(14.dp)
+          )
+          Spacer(modifier = Modifier.width(4.dp))
+          Text(
+            text = if (lyricsCopied) "Lyrics ✓" else "Copy Lyrics",
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+            color = if (lyricsCopied) StudioWinner else TextPrimary,
+            maxLines = 1,
+            softWrap = false
+          )
+        }
+
+        OutlinedButton(
+          onClick = { viewModel.copyToClipboard(context, "Exclude Styles", excludeText) },
+          shape = RoundedCornerShape(8.dp),
+          border = BorderStroke(1.dp, if (excludeCopied) StudioWinner else StudioBorder),
+          colors = ButtonDefaults.outlinedButtonColors(
+            containerColor = if (excludeCopied) Color(0x1810B981) else StudioCard
+          ),
+          contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+          modifier = Modifier
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .testTag("build_quick_copy_exclude")
+        ) {
+          Icon(
+            imageVector = if (excludeCopied) Icons.Default.CheckCircle else Icons.Default.ContentCopy,
+            contentDescription = null,
+            tint = if (excludeCopied) StudioWinner else StudioCyan,
+            modifier = Modifier.size(14.dp)
+          )
+          Spacer(modifier = Modifier.width(4.dp))
+          Text(
+            text = if (excludeCopied) "Exclude ✓" else "Copy Exclude",
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+            color = if (excludeCopied) StudioWinner else TextPrimary,
+            maxLines = 1,
+            softWrap = false
+          )
+        }
       }
     }
   }
@@ -1252,6 +1524,22 @@ fun BuildScreen(viewModel: MainViewModel) {
             )
           }
           item {
+            TrackSequencerCard(
+              sections = sequencerSections,
+              selectedSectionId = selectedSequencerSectionId,
+              activeLane = activeLane,
+              jobType = jobType,
+              compiledCharCount = lyricsMap.length,
+              onSelectSection = { viewModel.selectSequencerSection(it) },
+              onMoveSection = { fromIdx, toIdx -> viewModel.moveSequencerSection(fromIdx, toIdx) },
+              onToggleFill = { id, fill -> viewModel.toggleSequencerFill(id, fill) },
+              onToggleTransition = { id, trans -> viewModel.toggleSequencerTransition(id, trans) },
+              onToggleEnabled = { id -> viewModel.toggleSequencerSectionEnabled(id) },
+              onClearSectionModifiers = { id -> viewModel.clearSequencerSectionModifiers(id) },
+              onResetSequencer = { viewModel.resetTrackSequencer(context) }
+            )
+          }
+          item {
             PromptBox(
               title = "Lyrics Box (Structure Map)",
               text = lyricsMap,
@@ -1386,6 +1674,22 @@ fun BuildScreen(viewModel: MainViewModel) {
           )
         }
         item {
+          TrackSequencerCard(
+            sections = sequencerSections,
+            selectedSectionId = selectedSequencerSectionId,
+            activeLane = activeLane,
+            jobType = jobType,
+            compiledCharCount = lyricsMap.length,
+            onSelectSection = { viewModel.selectSequencerSection(it) },
+            onMoveSection = { fromIdx, toIdx -> viewModel.moveSequencerSection(fromIdx, toIdx) },
+            onToggleFill = { id, fill -> viewModel.toggleSequencerFill(id, fill) },
+            onToggleTransition = { id, trans -> viewModel.toggleSequencerTransition(id, trans) },
+            onToggleEnabled = { id -> viewModel.toggleSequencerSectionEnabled(id) },
+            onClearSectionModifiers = { id -> viewModel.clearSequencerSectionModifiers(id) },
+            onResetSequencer = { viewModel.resetTrackSequencer(context) }
+          )
+        }
+        item {
           PromptBox(
             title = "Lyrics Box (Structure Map)",
             text = lyricsMap,
@@ -1435,6 +1739,62 @@ fun BuildScreen(viewModel: MainViewModel) {
         item { bundleActionButtons() }
       }
     }
+  }
+
+  // Save Session Modal (Optional Title with Auto Lane/BPM/Mode Fallback)
+  if (showSaveSessionModal) {
+    val autoLabel = PromptSessionEntity.buildFallbackTitle(
+      activeLane = activeLane,
+      bpmHint = audioAnalysis?.takeIf { it.isAudioMeasured }?.bpm?.let { "${it.toInt()} BPM" } ?: "",
+      jobType = jobType
+    )
+    AlertDialog(
+      onDismissRequest = { showSaveSessionModal = false },
+      containerColor = StudioCardElevated,
+      titleContentColor = NeonCyan,
+      title = { Text("Save Prompt Session", fontWeight = FontWeight.Bold) },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text(
+            text = "Captures Style, Lyrics Map, Exclude, Simple prompt, lane, mode & all 4 sliders. Auto label if blank: $autoLabel",
+            style = MaterialTheme.typography.bodySmall,
+            color = TextSecondary
+          )
+          OutlinedTextField(
+            value = sessionTitleInput,
+            onValueChange = { if (it.length <= 80) sessionTitleInput = it },
+            label = { Text("Session Title (Optional)") },
+            placeholder = { Text(autoLabel, color = TextMuted) },
+            singleLine = true,
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("build_save_session_title_input")
+          )
+        }
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            viewModel.saveCurrentSession(title = sessionTitleInput, captureSource = "Manual", context = context)
+            showSaveSessionModal = false
+          },
+          colors = ButtonDefaults.buttonColors(containerColor = NeonCyan),
+          modifier = Modifier
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .testTag("build_save_session_confirm")
+        ) {
+          Text("Save Session", color = Color.Black, fontWeight = FontWeight.Bold)
+        }
+      },
+      dismissButton = {
+        TextButton(
+          onClick = { showSaveSessionModal = false },
+          modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+        ) {
+          Text("Cancel", color = TextSecondary)
+        }
+      }
+    )
   }
 
   // Save Take Modal
@@ -1555,6 +1915,19 @@ fun BuildScreen(viewModel: MainViewModel) {
         showStructuresPicker = false
       },
       onDismiss = { showStructuresPicker = false }
+    )
+  }
+
+  if (showLocalExportSheet) {
+    PromptExportSheet(
+      viewModel = viewModel,
+      initialSource = PromptExportSource.BUILD_BOXES,
+      onSaveTxtFile = { suggestedFilename, formattedText ->
+        pendingLocalExportFilename = suggestedFilename
+        pendingLocalExportText = formattedText
+        localExportTxtLauncher.launch(suggestedFilename)
+      },
+      onDismiss = { showLocalExportSheet = false }
     )
   }
 

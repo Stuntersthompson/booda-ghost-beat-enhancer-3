@@ -808,7 +808,7 @@ fun BlueprintCustomizerSheet(
               )
             }
             Surface(
-              color = if (isPass) Color(0x2810B981) else Color(0x28F5A524),
+              color = if (isPass) Color(0x2810B981) else NeonCyanContainer,
               shape = RoundedCornerShape(4.dp)
             ) {
               Text(

@@ -1,5 +1,10 @@
 package com.example.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -11,11 +16,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -33,9 +41,11 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.JobType
 import com.example.data.model.LOCK_LINE
+import com.example.data.model.PromptExportSource
 import com.example.data.model.SIMPLE_WORKING_LIMIT
 import com.example.data.model.STYLE_LIMIT
 import com.example.data.model.SunoComplianceAuditor
+import com.example.ui.components.PromptExportSheet
 import com.example.ui.components.SunoPromptWorkstation
 import com.example.ui.theme.*
 import com.example.viewmodel.MainViewModel
@@ -43,11 +53,34 @@ import com.example.viewmodel.StudioTab
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SimpleScreen(viewModel: MainViewModel) {
+fun SimpleScreen(
+  viewModel: MainViewModel,
+  onOpenExportSheet: (() -> Unit)? = null
+) {
   val context = LocalContext.current
   val jobType by viewModel.jobType.collectAsStateWithLifecycle()
   val activeLane by viewModel.activeLane.collectAsStateWithLifecycle()
   val simplePrompt by viewModel.simplePrompt.collectAsStateWithLifecycle()
+  val clipboardFeedback by viewModel.clipboardFeedback.collectAsStateWithLifecycle()
+
+  var showLocalExportSheet by rememberSaveable { mutableStateOf(false) }
+  var pendingLocalExportText by rememberSaveable { mutableStateOf("") }
+  var pendingLocalExportFilename by rememberSaveable { mutableStateOf("suno_v6_simple.txt") }
+
+  val localExportTxtLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.CreateDocument("text/plain")
+  ) { uri: Uri? ->
+    if (uri != null) {
+      viewModel.exportPromptTextToUri(
+        context = context,
+        uri = uri,
+        content = pendingLocalExportText,
+        filename = pendingLocalExportFilename
+      )
+    }
+  }
+
+  BackHandler(enabled = showLocalExportSheet) { showLocalExportSheet = false }
 
   val isPreserve = jobType == JobType.PRESERVE
   val remixTemplates = remember(activeLane) { viewModel.bankRepo.getRemixTemplates(activeLane) }
@@ -201,14 +234,25 @@ fun SimpleScreen(viewModel: MainViewModel) {
     )
   }
 
+  val openSimpleExportWorkflow = {
+    if (onOpenExportSheet != null) {
+      onOpenExportSheet.invoke()
+    } else {
+      showLocalExportSheet = true
+    }
+  }
+
   val primaryCopyButton: @Composable () -> Unit = {
     Column(
       modifier = Modifier.fillMaxWidth(),
       verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+      val simpleCopied = clipboardFeedback?.label == "Simple Prompt"
+      val headerCopied = clipboardFeedback?.label == "Simple Style Header"
+
       Button(
         onClick = { viewModel.copyToClipboard(context, "Simple Prompt", simplePrompt) },
-        colors = ButtonDefaults.buttonColors(containerColor = AmberGold),
+        colors = ButtonDefaults.buttonColors(containerColor = if (simpleCopied) StudioWinner else AmberGold),
         shape = RoundedCornerShape(10.dp),
         modifier = Modifier
           .fillMaxWidth()
@@ -216,15 +260,75 @@ fun SimpleScreen(viewModel: MainViewModel) {
           .semantics { contentDescription = "Copy full Simple Prompt to clipboard" }
           .testTag("action_copy_simple_main")
       ) {
-        Icon(Icons.Default.ContentCopy, contentDescription = null, tint = Color.Black)
+        Icon(
+          imageVector = if (simpleCopied) Icons.Default.CheckCircle else Icons.Default.ContentCopy,
+          contentDescription = null,
+          tint = Color.Black
+        )
         Spacer(modifier = Modifier.width(8.dp))
         Text(
-          text = "Copy Simple Prompt to Clipboard",
+          text = if (simpleCopied) "Copied Simple Prompt (${simplePrompt.length}c) ✓" else "Copy Simple Prompt to Clipboard",
           style = MaterialTheme.typography.titleMedium,
           color = Color.Black,
           maxLines = 1,
           overflow = TextOverflow.Ellipsis
         )
+      }
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+      ) {
+        OutlinedButton(
+          onClick = { viewModel.copySimpleStyleHeader(context) },
+          shape = RoundedCornerShape(10.dp),
+          border = BorderStroke(1.dp, if (headerCopied) StudioWinner else StudioBorder),
+          colors = ButtonDefaults.outlinedButtonColors(
+            containerColor = if (headerCopied) Color(0x1810B981) else StudioCardElevated
+          ),
+          modifier = Modifier
+            .weight(1f)
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .semantics { contentDescription = "Copy Simple Style header only" }
+            .testTag("action_copy_simple_style")
+        ) {
+          Icon(
+            imageVector = if (headerCopied) Icons.Default.CheckCircle else Icons.Default.ContentCopy,
+            contentDescription = null,
+            tint = if (headerCopied) StudioWinner else StudioCyan,
+            modifier = Modifier.size(16.dp)
+          )
+          Spacer(modifier = Modifier.width(6.dp))
+          Text(
+            text = if (headerCopied) "Header ✓" else "Copy Header",
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+            color = if (headerCopied) StudioWinner else TextPrimary,
+            maxLines = 1,
+            softWrap = false
+          )
+        }
+
+        OutlinedButton(
+          onClick = openSimpleExportWorkflow,
+          shape = RoundedCornerShape(10.dp),
+          border = BorderStroke(1.dp, AmberGold.copy(alpha = 0.7f)),
+          colors = ButtonDefaults.outlinedButtonColors(containerColor = StudioCardElevated),
+          modifier = Modifier
+            .weight(1f)
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .semantics { contentDescription = "Export Simple Composer prompt as .txt file or Share" }
+            .testTag("action_open_simple_export_txt")
+        ) {
+          Icon(Icons.Default.Description, contentDescription = null, tint = AmberGold, modifier = Modifier.size(16.dp))
+          Spacer(modifier = Modifier.width(6.dp))
+          Text(
+            text = "Export .txt",
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+            color = AmberGold,
+            maxLines = 1,
+            softWrap = false
+          )
+        }
       }
 
       OutlinedButton(
@@ -303,5 +407,18 @@ fun SimpleScreen(viewModel: MainViewModel) {
         item { primaryCopyButton() }
       }
     }
+  }
+
+  if (showLocalExportSheet) {
+    PromptExportSheet(
+      viewModel = viewModel,
+      initialSource = PromptExportSource.SIMPLE_COMPOSER,
+      onSaveTxtFile = { suggestedFilename, formattedText ->
+        pendingLocalExportFilename = suggestedFilename
+        pendingLocalExportText = formattedText
+        localExportTxtLauncher.launch(suggestedFilename)
+      },
+      onDismiss = { showLocalExportSheet = false }
+    )
   }
 }

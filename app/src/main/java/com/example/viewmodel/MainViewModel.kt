@@ -38,6 +38,7 @@ import com.example.data.repository.HistoryImportMode
 import com.example.data.repository.HistorySchemaValidationResult
 import com.example.data.repository.PromptBankRepository
 import com.example.data.repository.PromptHistoryRepository
+import com.example.data.repository.PromptSessionRepository
 import com.example.data.repository.PromptTemplateRepository
 import com.example.data.repository.StudioBackupManager
 import com.example.data.repository.StudioPreferencesRepository
@@ -69,7 +70,9 @@ enum class StudioTab(val title: String) {
   SIMPLE("Simple"),
   LANES("Lanes"),
   TAKES("Takes"),
-  ADVISOR("Advisor")
+  ADVISOR("Advisor"),
+  TEMPLATE_PICKER("Templates"),
+  SESSIONS("Sessions")
 }
 
 enum class RandomizeScope(val label: String) {
@@ -96,6 +99,12 @@ data class EnvironmentStatus(
   val isFirebaseReady: Boolean
 )
 
+data class ClipboardFeedbackState(
+  val label: String,
+  val charCount: Int,
+  val timestampMs: Long = System.currentTimeMillis()
+)
+
 class MainViewModel(
   application: Application,
   private val savedStateHandle: SavedStateHandle = SavedStateHandle()
@@ -107,6 +116,7 @@ class MainViewModel(
   val favoriteRepo = FavoriteRepository(database.favoritePromptDao())
   val historyRepo = PromptHistoryRepository(database.promptHistoryDao())
   val promptTemplateRepo = PromptTemplateRepository(database.promptTemplateDao())
+  val sessionRepo = PromptSessionRepository(database.promptSessionDao())
   val preferencesRepo = StudioPreferencesRepository(application)
   private val audioAnalyzer = AudioAnalyzer(application)
   private val audioRecorder = AudioRecorder()
@@ -199,6 +209,54 @@ class MainViewModel(
 
   private val _appliedTemplateId = MutableStateFlow<Long?>(null)
   val appliedTemplateId: StateFlow<Long?> = _appliedTemplateId.asStateFlow()
+
+  // Feature 1: Genre & Style Template Picker State
+  private val _templatePickerQuery = MutableStateFlow("")
+  val templatePickerQuery: StateFlow<String> = _templatePickerQuery.asStateFlow()
+
+  private val _templatePickerGenre = MutableStateFlow("All")
+  val templatePickerGenre: StateFlow<String> = _templatePickerGenre.asStateFlow()
+
+  private val _templatePickerLane = MutableStateFlow("All")
+  val templatePickerLane: StateFlow<String> = _templatePickerLane.asStateFlow()
+
+  private val _templatePickerMode = MutableStateFlow("All")
+  val templatePickerMode: StateFlow<String> = _templatePickerMode.asStateFlow()
+
+  private val _templatePickerTarget = MutableStateFlow(TemplateApplyTarget.BOTH)
+  val templatePickerTarget: StateFlow<TemplateApplyTarget> = _templatePickerTarget.asStateFlow()
+
+  private val _templatePickerUndoSnapshot = MutableStateFlow<TemplateWorkspaceUndoSnapshot?>(null)
+  val templatePickerUndoSnapshot: StateFlow<TemplateWorkspaceUndoSnapshot?> = _templatePickerUndoSnapshot.asStateFlow()
+
+  private val _lastAppliedGenreTemplateId = MutableStateFlow<String?>(null)
+  val lastAppliedGenreTemplateId: StateFlow<String?> = _lastAppliedGenreTemplateId.asStateFlow()
+
+  // Feature 2: Saved Prompt Sessions (Room Persistence)
+  val savedSessions: StateFlow<List<PromptSessionEntity>> = sessionRepo.allSessions
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  private val _sessionSearchQuery = MutableStateFlow("")
+  val sessionSearchQuery: StateFlow<String> = _sessionSearchQuery.asStateFlow()
+
+  private val _sessionModeFilter = MutableStateFlow("All")
+  val sessionModeFilter: StateFlow<String> = _sessionModeFilter.asStateFlow()
+
+  private val _activeSessionId = MutableStateFlow<Long?>(null)
+  val activeSessionId: StateFlow<Long?> = _activeSessionId.asStateFlow()
+
+  private val _lastDeletedSession = MutableStateFlow<PromptSessionEntity?>(null)
+  val lastDeletedSession: StateFlow<PromptSessionEntity?> = _lastDeletedSession.asStateFlow()
+
+  // Feature 3: Visual 16-Section Track Sequencer State
+  private val _sequencerSections = MutableStateFlow(TrackSequencerEngine.default16Sections())
+  val sequencerSections: StateFlow<List<TrackSequencerSection>> = _sequencerSections.asStateFlow()
+
+  private val _selectedSequencerSectionId = MutableStateFlow("sec_01_intro")
+  val selectedSequencerSectionId: StateFlow<String> = _selectedSequencerSectionId.asStateFlow()
+
+  private val _clipboardFeedback = MutableStateFlow<ClipboardFeedbackState?>(null)
+  val clipboardFeedback: StateFlow<ClipboardFeedbackState?> = _clipboardFeedback.asStateFlow()
 
   private var lastSlotTemplateIdx: Int = -1
 
@@ -2276,7 +2334,131 @@ class MainViewModel(
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     val clip = ClipData.newPlainText(label, text)
     clipboard.setPrimaryClip(clip)
+    _clipboardFeedback.value = ClipboardFeedbackState(
+      label = label,
+      charCount = text.length,
+      timestampMs = System.currentTimeMillis()
+    )
+    if (shouldAutoCaptureOnCopyLabel(label)) {
+      autoCapturePromptSession(captureSource = "Copy")
+    }
     Toast.makeText(context, "Copied $label to clipboard", Toast.LENGTH_SHORT).show()
+  }
+
+  private fun shouldAutoCaptureOnCopyLabel(label: String): Boolean {
+    return label == "Style Prompt" ||
+      label == "Lyrics Map" ||
+      label == "Exclude Styles" ||
+      label == "Simple Prompt" ||
+      label == "Simple Style Header" ||
+      label == "Suno Prompt Bundle" ||
+      label == "Export Preview"
+  }
+
+  fun clearClipboardFeedback() {
+    _clipboardFeedback.value = null
+  }
+
+  fun copySimpleStyleHeader(context: Context) {
+    val header = SunoPromptExportFormatter.extractSimpleStyleHeader(_simplePrompt.value)
+    if (header.isBlank()) {
+      Toast.makeText(context, "Simple prompt style header is empty.", Toast.LENGTH_SHORT).show()
+      return
+    }
+    copyToClipboard(context, "Simple Style Header", header)
+  }
+
+  fun buildExportSnapshot(): PromptExportSnapshot {
+    val analysis = _audioAnalysis.value?.takeIf { it.isAudioMeasured }
+    return PromptExportSnapshot(
+      jobType = _jobType.value,
+      activeLane = _activeLane.value,
+      stylePrompt = _stylePrompt.value,
+      excludeText = _excludeText.value,
+      lyricsMap = _lyricsMap.value,
+      simplePrompt = _simplePrompt.value,
+      variety = _variety.value,
+      weirdness = _weirdness.value,
+      styleInfluence = _styleInfluence.value,
+      audioInfluence = _audioInfluence.value,
+      measuredBpm = analysis?.bpm?.toInt(),
+      measuredKey = analysis?.keyName
+    )
+  }
+
+  fun formatPromptForExport(
+    source: PromptExportSource,
+    format: PromptExportFormat,
+    generatedAtLabel: String = SunoPromptExportFormatter.defaultTimestampLabel()
+  ): String {
+    return SunoPromptExportFormatter.formatDocument(
+      snapshot = buildExportSnapshot(),
+      source = source,
+      format = format,
+      generatedAtLabel = generatedAtLabel
+    )
+  }
+
+  fun buildDefaultExportFilename(source: PromptExportSource): String {
+    val snapshot = buildExportSnapshot()
+    return SunoPromptExportFormatter.buildSafeFilename(
+      activeLane = snapshot.activeLane,
+      jobType = snapshot.jobType,
+      measuredBpm = snapshot.measuredBpm,
+      source = source
+    )
+  }
+
+  fun exportPromptTextToUri(
+    context: Context,
+    uri: Uri,
+    content: String,
+    filename: String = "suno_v6_prompt.txt"
+  ) {
+    viewModelScope.launch {
+      val error = withContext(Dispatchers.IO) {
+        try {
+          context.contentResolver.openOutputStream(uri)?.use { out ->
+            out.write(content.toByteArray(Charsets.UTF_8))
+            out.flush()
+          } ?: return@withContext "Unable to open destination file."
+          null
+        } catch (e: Exception) {
+          e.localizedMessage ?: "Failed to save .txt prompt file."
+        }
+      }
+      if (error == null) {
+        autoCapturePromptSession(captureSource = "Export .txt")
+        Toast.makeText(context, "Saved $filename (${content.length} chars)", Toast.LENGTH_LONG).show()
+      } else {
+        Toast.makeText(context, error, Toast.LENGTH_LONG).show()
+      }
+    }
+  }
+
+  fun shareExportedPromptText(
+    context: Context,
+    filename: String,
+    content: String,
+    source: PromptExportSource
+  ) {
+    val label = if (source == PromptExportSource.SIMPLE_COMPOSER) "Export .txt (Simple)" else "Export .txt (Build)"
+    val promptBody = if (source == PromptExportSource.SIMPLE_COMPOSER) _simplePrompt.value else _stylePrompt.value
+    if (promptBody.isNotBlank()) {
+      addRecentPrompt(promptBody, source = label, lane = _activeLane.value)
+    }
+    autoCapturePromptSession(captureSource = "Export Share")
+    val subject = "Suno v6 Prompt · ${filename.removeSuffix(".txt")}"
+    val sendIntent = Intent().apply {
+      action = Intent.ACTION_SEND
+      putExtra(Intent.EXTRA_TITLE, subject)
+      putExtra(Intent.EXTRA_SUBJECT, subject)
+      putExtra(Intent.EXTRA_TEXT, content)
+      type = "text/plain"
+    }
+    val chooser = Intent.createChooser(sendIntent, "Share Suno v6 Prompt (.txt)")
+    chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    launchExternalChooser(context, chooser, "No share app available to receive text.")
   }
 
   fun copyFullBundle(context: Context) {
@@ -3321,6 +3503,398 @@ ${_lyricsMap.value}
       updateSimplePrompt(outcome.updatedPrompt)
     }
     return null
+  }
+
+  // =========================================================================
+  // Feature 1: Genre & Style Template Picker Actions
+  // =========================================================================
+
+  fun setTemplatePickerQuery(query: String) {
+    _templatePickerQuery.value = query
+  }
+
+  fun setTemplatePickerGenre(genre: String) {
+    _templatePickerGenre.value = genre
+  }
+
+  fun setTemplatePickerLane(lane: String) {
+    _templatePickerLane.value = lane
+  }
+
+  fun setTemplatePickerMode(mode: String) {
+    _templatePickerMode.value = mode
+  }
+
+  fun setTemplatePickerTarget(target: TemplateApplyTarget) {
+    _templatePickerTarget.value = target
+  }
+
+  fun clearTemplatePickerFilters() {
+    _templatePickerQuery.value = ""
+    _templatePickerGenre.value = "All"
+    _templatePickerLane.value = "All"
+    _templatePickerMode.value = "All"
+  }
+
+  fun applyGenreTemplate(
+    item: GenreTemplateItem,
+    modeOverride: JobType? = null,
+    target: TemplateApplyTarget = _templatePickerTarget.value,
+    navigateAfterApply: Boolean = false,
+    context: Context? = null
+  ) {
+    val resolvedMode = modeOverride ?: item.recommendedMode
+    val priorSnapshot = TemplateWorkspaceUndoSnapshot(
+      templateTitle = item.title,
+      target = target,
+      jobType = _jobType.value,
+      activeLane = _activeLane.value,
+      stylePrompt = _stylePrompt.value,
+      lyricsMap = _lyricsMap.value,
+      excludeText = _excludeText.value,
+      simplePrompt = _simplePrompt.value,
+      variety = _variety.value,
+      weirdness = _weirdness.value,
+      styleInfluence = _styleInfluence.value,
+      audioInfluence = _audioInfluence.value,
+      appliedTemplateId = _appliedTemplateId.value
+    )
+    _templatePickerUndoSnapshot.value = priorSnapshot
+
+    val resolvedStyle = item.resolveStyle(resolvedMode)
+    val resolvedLyrics = item.resolveLyrics(resolvedMode)
+    val resolvedExclude = item.excludeText.trim().take(EXCLUDE_LIMIT)
+    val sliders = item.resolveSliders(resolvedMode)
+    val resolvedSimple = item.resolveSimplePrompt(resolvedMode)
+
+    if (target == TemplateApplyTarget.BOTH || target == TemplateApplyTarget.BUILD_ONLY) {
+      _jobType.value = resolvedMode
+      if (item.lane.isNotBlank()) {
+        _activeLane.value = item.lane
+      }
+      _stylePrompt.value = resolvedStyle
+      _lyricsMap.value = resolvedLyrics
+      _excludeText.value = resolvedExclude
+      _variety.value = sliders.variety
+      _weirdness.value = sliders.weirdness
+      _styleInfluence.value = sliders.styleInfluence
+      _audioInfluence.value = sliders.audioInfluence
+      _appliedTemplateId.value = item.roomTemplateId
+      _complianceUndoSnapshot.value = null
+      savedStateHandle.remove<String>(KEY_COMPLIANCE_UNDO)
+      resetHandoffSteps()
+    }
+
+    if (target == TemplateApplyTarget.BOTH || target == TemplateApplyTarget.SIMPLE_ONLY) {
+      _simplePrompt.value = resolvedSimple
+      if (target == TemplateApplyTarget.SIMPLE_ONLY && item.lane.isNotBlank()) {
+        // Keep Simple prompt self-contained; leave Build 3-box fields untouched on SIMPLE_ONLY
+      }
+    }
+
+    _lastAppliedGenreTemplateId.value = item.id
+    persistAllCoreState()
+    recordGeneratedPrompt(
+      prompt = if (target == TemplateApplyTarget.SIMPLE_ONLY) resolvedSimple else resolvedStyle,
+      source = "Template Picker",
+      lane = item.lane,
+      jobType = resolvedMode
+    )
+
+    item.roomTemplateId?.let { templateId ->
+      viewModelScope.launch(Dispatchers.IO) {
+        promptTemplateRepo.recordUsage(templateId)
+      }
+    }
+
+    if (navigateAfterApply) {
+      when (target) {
+        TemplateApplyTarget.SIMPLE_ONLY -> setTab(StudioTab.SIMPLE)
+        TemplateApplyTarget.BOTH, TemplateApplyTarget.BUILD_ONLY -> setTab(StudioTab.BUILD)
+      }
+    }
+
+    if (context != null) {
+      Toast.makeText(
+        context,
+        "Loaded '${item.title}' -> ${target.label}",
+        Toast.LENGTH_SHORT
+      ).show()
+    }
+  }
+
+  fun undoGenreTemplateApply(context: Context? = null) {
+    val prev = _templatePickerUndoSnapshot.value ?: return
+    _jobType.value = prev.jobType
+    _activeLane.value = prev.activeLane
+    _stylePrompt.value = prev.stylePrompt
+    _lyricsMap.value = prev.lyricsMap
+    _excludeText.value = prev.excludeText
+    _simplePrompt.value = prev.simplePrompt
+    _variety.value = prev.variety
+    _weirdness.value = prev.weirdness
+    _styleInfluence.value = prev.styleInfluence
+    _audioInfluence.value = prev.audioInfluence
+    _appliedTemplateId.value = prev.appliedTemplateId
+    _templatePickerUndoSnapshot.value = null
+    _lastAppliedGenreTemplateId.value = null
+    persistAllCoreState()
+    if (context != null) {
+      Toast.makeText(context, "Restored workstation prior to '${prev.templateTitle}'", Toast.LENGTH_SHORT).show()
+    }
+  }
+
+  fun dismissGenreTemplateUndo() {
+    _templatePickerUndoSnapshot.value = null
+  }
+
+  // =========================================================================
+  // Feature 2: Saved Prompt Sessions (Room Persistence)
+  // =========================================================================
+
+  fun setSessionSearchQuery(query: String) {
+    _sessionSearchQuery.value = query
+  }
+
+  fun setSessionModeFilter(mode: String) {
+    _sessionModeFilter.value = mode
+  }
+
+  private fun extractCurrentBpmHint(): String {
+    val measuredBpm = _audioAnalysis.value?.takeIf { it.isAudioMeasured }?.bpm
+    if (measuredBpm != null && measuredBpm > 0.0) {
+      return "${measuredBpm.toInt()} BPM"
+    }
+    val match = Regex("""\b(\d{2,3})\s*BPM\b""", RegexOption.IGNORE_CASE)
+      .find("${_stylePrompt.value} ${_simplePrompt.value}")
+    return match?.let { "${it.groupValues[1]} BPM" } ?: ""
+  }
+
+  fun autoCapturePromptSession(captureSource: String) {
+    if (_stylePrompt.value.isBlank() && _lyricsMap.value.isBlank() && _simplePrompt.value.isBlank()) {
+      return
+    }
+    val snapshotTitle = ""
+    val snapshotStyle = _stylePrompt.value
+    val snapshotLyrics = _lyricsMap.value
+    val snapshotExclude = _excludeText.value
+    val snapshotSimple = _simplePrompt.value
+    val snapshotLane = _activeLane.value
+    val snapshotJob = _jobType.value
+    val snapshotVariety = _variety.value
+    val snapshotWeirdness = _weirdness.value
+    val snapshotStyleInf = _styleInfluence.value
+    val snapshotAudioInf = _audioInfluence.value
+    val snapshotBpm = extractCurrentBpmHint()
+
+    viewModelScope.launch(Dispatchers.IO) {
+      val id = sessionRepo.saveSession(
+        title = snapshotTitle,
+        stylePrompt = snapshotStyle,
+        lyricsMap = snapshotLyrics,
+        excludeText = snapshotExclude,
+        simplePrompt = snapshotSimple,
+        activeLane = snapshotLane,
+        jobType = snapshotJob,
+        variety = snapshotVariety,
+        weirdness = snapshotWeirdness,
+        styleInfluence = snapshotStyleInf,
+        audioInfluence = snapshotAudioInf,
+        bpmHint = snapshotBpm,
+        captureSource = captureSource
+      )
+      _activeSessionId.value = id
+    }
+  }
+
+  fun saveCurrentSession(
+    title: String = "",
+    captureSource: String = "Manual",
+    context: Context? = null
+  ) {
+    val snapshotTitle = title.trim()
+    val snapshotStyle = _stylePrompt.value
+    val snapshotLyrics = _lyricsMap.value
+    val snapshotExclude = _excludeText.value
+    val snapshotSimple = _simplePrompt.value
+    val snapshotLane = _activeLane.value
+    val snapshotJob = _jobType.value
+    val snapshotVariety = _variety.value
+    val snapshotWeirdness = _weirdness.value
+    val snapshotStyleInf = _styleInfluence.value
+    val snapshotAudioInf = _audioInfluence.value
+    val snapshotBpm = extractCurrentBpmHint()
+    val labelForToast = snapshotTitle.ifBlank {
+      PromptSessionEntity.buildFallbackTitle(snapshotLane, snapshotBpm, snapshotJob)
+    }
+
+    viewModelScope.launch(Dispatchers.IO) {
+      val id = sessionRepo.saveSession(
+        title = snapshotTitle,
+        stylePrompt = snapshotStyle,
+        lyricsMap = snapshotLyrics,
+        excludeText = snapshotExclude,
+        simplePrompt = snapshotSimple,
+        activeLane = snapshotLane,
+        jobType = snapshotJob,
+        variety = snapshotVariety,
+        weirdness = snapshotWeirdness,
+        styleInfluence = snapshotStyleInf,
+        audioInfluence = snapshotAudioInf,
+        bpmHint = snapshotBpm,
+        captureSource = captureSource
+      )
+      _activeSessionId.value = id
+    }
+    if (context != null) {
+      Toast.makeText(context, "Saved session '$labelForToast'", Toast.LENGTH_SHORT).show()
+    }
+  }
+
+  fun reopenSavedSession(
+    session: PromptSessionEntity,
+    navigateToBuild: Boolean = true,
+    context: Context? = null
+  ) {
+    val resolvedJob = session.resolveJobType()
+    _jobType.value = resolvedJob
+    if (session.activeLane.isNotBlank()) {
+      _activeLane.value = session.activeLane
+    }
+    _stylePrompt.value = session.stylePrompt.take(STYLE_LIMIT)
+    _lyricsMap.value = session.lyricsMap.take(LYRICS_LIMIT)
+    _excludeText.value = session.excludeText.take(EXCLUDE_LIMIT)
+    _variety.value = session.variety.coerceIn(0, 100)
+    _weirdness.value = session.weirdness.coerceIn(0, 100)
+    _styleInfluence.value = session.styleInfluence.coerceIn(0, 100)
+    _audioInfluence.value = session.audioInfluence.coerceIn(0, 100)
+    if (session.simplePrompt.isNotBlank()) {
+      _simplePrompt.value = session.simplePrompt.take(SIMPLE_WORKING_LIMIT)
+    } else {
+      updateSimplePrompt()
+    }
+    _activeSessionId.value = session.id
+    _appliedTemplateId.value = null
+    _complianceUndoSnapshot.value = null
+    savedStateHandle.remove<String>(KEY_COMPLIANCE_UNDO)
+    resetHandoffSteps()
+    persistAllCoreState()
+    if (navigateToBuild) {
+      setTab(StudioTab.BUILD)
+    }
+    if (context != null) {
+      Toast.makeText(context, "Reopened '${session.resolveDisplayTitle()}'", Toast.LENGTH_SHORT).show()
+    }
+  }
+
+  fun renameSavedSession(
+    id: Long,
+    newTitle: String,
+    context: Context? = null
+  ) {
+    val cleanTitle = newTitle.trim().take(80)
+    viewModelScope.launch(Dispatchers.IO) {
+      sessionRepo.renameSession(id = id, newTitle = cleanTitle)
+    }
+    if (context != null) {
+      val msg = if (cleanTitle.isBlank()) "Reset session title to auto label" else "Renamed session to '$cleanTitle'"
+      Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+    }
+  }
+
+  fun deleteSavedSession(
+    session: PromptSessionEntity,
+    context: Context? = null
+  ) {
+    _lastDeletedSession.value = session
+    viewModelScope.launch(Dispatchers.IO) {
+      sessionRepo.deleteSession(session.id)
+      if (_activeSessionId.value == session.id) {
+        _activeSessionId.value = null
+      }
+    }
+    if (context != null) {
+      Toast.makeText(context, "Deleted '${session.resolveDisplayTitle()}'", Toast.LENGTH_SHORT).show()
+    }
+  }
+
+  fun undoDeleteSavedSession(context: Context? = null) {
+    val deleted = _lastDeletedSession.value ?: return
+    _lastDeletedSession.value = null
+    viewModelScope.launch(Dispatchers.IO) {
+      val restoredId = sessionRepo.restoreSession(deleted)
+      _activeSessionId.value = restoredId
+    }
+    if (context != null) {
+      Toast.makeText(context, "Restored '${deleted.resolveDisplayTitle()}'", Toast.LENGTH_SHORT).show()
+    }
+  }
+
+  fun dismissSessionDeleteUndo() {
+    _lastDeletedSession.value = null
+  }
+
+  // =========================================================================
+  // Feature 3: Visual 16-Section Track Sequencer Actions
+  // =========================================================================
+
+  fun selectSequencerSection(sectionId: String) {
+    if (_sequencerSections.value.any { it.id == sectionId }) {
+      _selectedSequencerSectionId.value = sectionId
+    }
+  }
+
+  fun moveSequencerSection(fromIndex: Int, toIndex: Int) {
+    val updated = TrackSequencerEngine.reorderSections(_sequencerSections.value, fromIndex, toIndex)
+    if (updated != _sequencerSections.value) {
+      _sequencerSections.value = updated
+      syncSequencerToLyricsMap(updated)
+    }
+  }
+
+  fun toggleSequencerFill(sectionId: String, fill: DrumFillOption) {
+    val updated = TrackSequencerEngine.toggleFill(_sequencerSections.value, sectionId, fill)
+    _sequencerSections.value = updated
+    syncSequencerToLyricsMap(updated)
+  }
+
+  fun toggleSequencerTransition(sectionId: String, transition: TransitionOption) {
+    val updated = TrackSequencerEngine.toggleTransition(_sequencerSections.value, sectionId, transition)
+    _sequencerSections.value = updated
+    syncSequencerToLyricsMap(updated)
+  }
+
+  fun toggleSequencerSectionEnabled(sectionId: String) {
+    val updated = TrackSequencerEngine.toggleSectionEnabled(_sequencerSections.value, sectionId)
+    if (updated != _sequencerSections.value) {
+      _sequencerSections.value = updated
+      syncSequencerToLyricsMap(updated)
+    }
+  }
+
+  fun clearSequencerSectionModifiers(sectionId: String) {
+    val updated = TrackSequencerEngine.clearSectionModifiers(_sequencerSections.value, sectionId)
+    _sequencerSections.value = updated
+    syncSequencerToLyricsMap(updated)
+  }
+
+  fun syncSequencerToLyricsMap(sections: List<TrackSequencerSection> = _sequencerSections.value) {
+    val compiled = TrackSequencerEngine.compileToSunoLyricsMap(
+      sections = sections,
+      lane = _activeLane.value,
+      jobType = _jobType.value
+    )
+    updateLyricsMap(compiled)
+  }
+
+  fun resetTrackSequencer(context: Context? = null) {
+    val defaults = TrackSequencerEngine.default16Sections()
+    _sequencerSections.value = defaults
+    _selectedSequencerSectionId.value = defaults.firstOrNull()?.id ?: "sec_01_intro"
+    syncSequencerToLyricsMap(defaults)
+    if (context != null) {
+      Toast.makeText(context, "Reset 16-section sequencer & synced Lyrics Map", Toast.LENGTH_SHORT).show()
+    }
   }
 
   override fun onCleared() {
